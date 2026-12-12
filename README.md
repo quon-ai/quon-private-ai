@@ -82,16 +82,6 @@ through the same filter first; the library and the memory themselves stay on
 the device, encrypted. The threat model lists what remains, including the case
 QUON cannot help with: a question that identifies someone by context alone.
 
-**How is this built?** By one maintainer, with an AI coding assistant
-(Anthropic's Claude) writing a large share of the code. The maintainer decides
-what gets built, reviews every change and runs the product daily. Nothing
-ships on trust: every commit passes typecheck, lint, the unit and backend test
-suites, a cross-browser end-to-end run and the detection ratchet in CI, and
-detection changes are measured against real documents before they land.
-The evaluation that backs the numbers is public, in
-[docs/detection-evaluation.md](./docs/detection-evaluation.md). If a forum
-asks for an AI disclosure, this paragraph is it.
-
 ---
 
 ## What's in this repo
