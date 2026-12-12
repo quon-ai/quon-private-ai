@@ -11,7 +11,7 @@ export const evaluation = {
     "evaluation.metaTitle": "How we test the filter — QUON",
     "evaluation.title": "How we test the privacy filter",
     "evaluation.lead":
-      "QUON removes personal data from a message before it leaves your device towards an AI provider. Whatever the filter misses, the provider gets to read — so this one step is measured like it carries the whole product, and the method is public.",
+      "QUON removes personal data from a message before it goes to an AI provider. Whatever the filter misses, the provider gets to read — so this one step is measured like it carries the whole product, and the method is public.",
     "evaluation.card1Title": "Thousands of generated test messages",
     "evaluation.card1Text":
       "Every build runs against about 1,600 generated German and English messages with known names, IBANs, insurance numbers and more. Each kind of data has a fixed floor it must clear — a build below any floor never ships, and floors only ever move up.",
@@ -39,7 +39,7 @@ export const evaluation = {
     "evaluation.metaTitle": "So testen wir den Filter — QUON",
     "evaluation.title": "So testen wir den Privatsphäre-Filter",
     "evaluation.lead":
-      "QUON entfernt persönliche Daten aus einer Nachricht, bevor sie dein Gerät in Richtung KI-Anbieter verlässt. Was der Filter übersieht, bekommt der Anbieter im Klartext zu lesen — deshalb messen wir genau diesen Schritt am strengsten und legen offen, wie.",
+      "QUON entfernt persönliche Daten aus einer Nachricht, bevor sie an den KI-Anbieter geht. Was der Filter übersieht, bekommt der Anbieter im Klartext zu lesen — deshalb messen wir genau diesen Schritt am strengsten und legen offen, wie.",
     "evaluation.card1Title": "Tausende generierte Testnachrichten",
     "evaluation.card1Text":
       "Jeder Build läuft gegen rund 1.600 generierte deutsche und englische Nachrichten mit bekannten Namen, IBANs, Versichertennummern und mehr. Jede Datenart hat eine feste Untergrenze — ein Build darunter wird nie ausgeliefert, und die Grenzen bewegen sich nur nach oben.",

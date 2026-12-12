@@ -72,6 +72,47 @@ Lücke, keiner durch Guard 5). Ledger bereinigt: 2 Datums-Einträge waren
 seit dem Dotted-Date-Netz KORREKTE Detektionen (raus, mit Begründung),
 „Ja riftborn“ ehrlich zurück auf open (feuert seit GLiNER wieder).
 
+### 2026-11-25 — Straßennamen ohne Hausnummer (GLiNER-Label „place“)
+
+**Befund:** „Herr Sandberg wohnt am Rehbergplatz.“ blieb in Produktion
+lesbar. GLiNER vergibt für Straßen ohne Hausnummer meist „place“ statt
+„address“, und „place“ ist ein Kontrast-Label, das nie emittiert wird.
+„wohnt in der Poststraße“ (Label „address“) wurde dagegen geschwärzt.
+
+**Fix:** ein „place“-Span mit Straßen-Endung, durchgehend großgeschrieben,
+bekommt eine zweite GLiNER-Abfrage über ±120 Zeichen („street name“ gegen
+„facility“, Floor 0,60) und wird bei Bestätigung zur ADDRESS. Derselbe Test
+typt eine vom Cross-Check verworfene PERSON mit Straßen-Endung zur ADDRESS um.
+Höchstens 8 Kandidaten je Anfrage (Review-Befund: 82 Straßen-Sätze in 1974
+Zeichen kosteten sonst 42 Zweitabfragen, 0,5 s → 3,3 s).
+
+**Zweite Regel, ohne Modell:** Steht „Rehbergplatz 4“ als Adresse im Text,
+wird ein nacktes „Rehbergplatz“ im selben Text ebenfalls ADDRESS. Neben der
+vollen Adresse bewertet der Hauptlauf die nackte Nennung nur mit „place“ 0,43,
+die Zweitabfrage kommt dort gar nicht zum Zug.
+
+| Messung (GLiNER an)                         | vorher | nachher |
+| ------------------------------------------- | ------ | ------- |
+| 20 synthetische Sätze, Straße ohne Nummer   | 4/20   | 19/20   |
+| 40 synthetische Sätze, Alltagsnomen (FP)    | 0/40   | 1/40    |
+| 50 echte Dokumente, geänderte Detektionen   | —      | +1 ADDRESS, 0 entfernt |
+| 1951 echte Prompts, geänderte Detektionen   | —      | 0       |
+| Salted (17 Texte), geänderte Detektionen    | —      | +3 ADDRESS, 0 entfernt |
+| FP-Ledger (`test_realworld*.py`)            | grün   | grün, Reports zeilengleich |
+| Corpus-Ratchet (`GLINER_ENABLED=1`)         | —      | grün    |
+
+Der eine FP ist „Marktplatz“ (in vielen Orten selbst ein Straßenname), der
+eine Miss „im Haus am Hafendamm“. Auf den echten Sets liefen 8 Zweitabfragen,
+keine bestätigte; alle vier neuen ADDRESS-Werte kommen aus der zweiten Regel
+und haben dieselbe Form: eine Straße, die im selben Dokument mit Hausnummer
+steht und zusätzlich ohne (2 Vorkommen/1 mit Nummer, einmal 5/4). Kosten:
+eine Zweitabfrage je Kandidat, lokal +20 ms (kurzer Satz) bis +60 ms je
+Kandidat bei 1000 Zeichen; ohne Kandidat kein Aufruf.
+
+**Verworfen, gemessen:** spaCy-POS (NOUN für beide Klassen), OOV (die meisten
+Straßennamen sind im Vokabular), der place-Score des Hauptlaufs (Parkplatz
+0,77–0,87 gegen Rehbergplatz 0,79–0,93) und drei andere Label-Paare.
+
 ## Golden-58 (handverlesene harte Fälle)
 
 | Konfiguration                | Recall     | Leak/Wert | Precision | Anmerkungen                                                                                                                                                                                                                |

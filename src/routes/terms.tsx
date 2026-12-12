@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 
-import { LegalShell, Section, Todo } from "@/components/quon/LegalPage";
+import { Fill, LegalShell, Section } from "@/components/quon/LegalPage";
+import { OPERATOR } from "@/lib/operator";
 
 export const Route = createFileRoute("/terms")({
   component: TermsPage,
@@ -12,7 +13,11 @@ function TermsPage() {
       <Section n={1} title="Geltungsbereich und Anbieter">
         <p>
           Diese Nutzungsvereinbarung regelt die Nutzung des Dienstes „QUON" (nachfolgend „QUON" oder
-          „der Dienst"), der von <Todo>Anbieter: Name / Firma</Todo>, <Todo>Anschrift</Todo>{" "}
+          „der Dienst"), der von <Fill value={OPERATOR.name} missing="Anbieter: Name / Firma" />,{" "}
+          <Fill
+            value={[OPERATOR.street, OPERATOR.city].filter(Boolean).join(", ")}
+            missing="Anschrift"
+          />{" "}
           (nachfolgend „Anbieter", „wir") betrieben wird. Sie gilt für alle Personen, die ein
           Nutzerkonto anlegen und den Dienst nutzen (nachfolgend „Sie", „Nutzer").
         </p>
@@ -98,9 +103,9 @@ function TermsPage() {
       <Section n={7} title="Einbindung von KI-Anbietern und Datenübermittlung">
         <p>
           Zur Erzeugung von Antworten leitet QUON den maskierten Text an einen KI-Anbieter weiter
-          (derzeit vermittelt über <Todo>OpenRouter</Todo> bzw. von Ihnen selbst hinterlegte
-          Anbieter). Für diese Anbieter gelten deren eigene Nutzungs- und Datenschutzbestimmungen.
-          Auf die Verarbeitung durch diese Drittanbieter haben wir nur eingeschränkten Einfluss.
+          (derzeit vermittelt über OpenRouter, Inc., bzw. von Ihnen selbst hinterlegte Anbieter).
+          Für diese Anbieter gelten deren eigene Nutzungs- und Datenschutzbestimmungen. Auf die
+          Verarbeitung durch diese Drittanbieter haben wir nur eingeschränkten Einfluss.
         </p>
         <p>
           Sie erkennen an, dass der (maskierte) Inhalt Ihrer Eingaben zur Beantwortung an solche
@@ -181,7 +186,7 @@ function TermsPage() {
           (Ziffer 6), des Verlusts der Wiederherstellungsphrase (Ziffer 5) sowie für die
           Verarbeitung durch Drittanbieter (Ziffer 7). Da QUON in der Beta-Phase unentgeltlich
           bereitgestellt wird, gelten ergänzend die gesetzlichen Haftungserleichterungen für die
-          unentgeltliche Überlassung. <Todo>Haftungsklausel anwaltlich prüfen</Todo>.
+          unentgeltliche Überlassung.
         </p>
       </Section>
 
@@ -208,7 +213,7 @@ function TermsPage() {
         <p>
           Es gilt das Recht der Bundesrepublik Deutschland unter Ausschluss des UN-Kaufrechts.
           Zwingende verbraucherschützende Vorschriften Ihres Wohnsitzstaates bleiben unberührt.
-          Gerichtsstand ist, soweit zulässig, <Todo>Sitz des Anbieters</Todo>.
+          Gerichtsstand ist, soweit zulässig, der Sitz des Anbieters.
         </p>
         <p>
           Sollte eine Bestimmung dieser Vereinbarung unwirksam sein oder werden, bleibt die
@@ -218,8 +223,13 @@ function TermsPage() {
 
       <Section n={16} title="Kontakt">
         <p>
-          Anbieter und verantwortliche Stelle: <Todo>Name / Firma, Anschrift</Todo>. Kontakt:{" "}
-          <Todo>Kontakt-E-Mail</Todo>. Ein vollständiges Impressum finden Sie unter{" "}
+          Anbieter und verantwortliche Stelle:{" "}
+          <Fill
+            value={[OPERATOR.name, OPERATOR.street, OPERATOR.city].filter(Boolean).join(", ")}
+            missing="Name / Firma, Anschrift"
+          />
+          . Kontakt: <Fill value={OPERATOR.email} missing="Kontakt-E-Mail" />. Ein vollständiges
+          Impressum finden Sie unter{" "}
           <Link to="/imprint" className="text-quon-indigo hover:underline">
             Impressum
           </Link>

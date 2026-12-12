@@ -19,3 +19,11 @@ was invisible precisely because nobody had the "feature off" number.
 | 2026-11-03T21:15Z | `73e72ca` | baseline | global routing, before OPENROUTER_REGION=eu (live box) | ~google/gemini-flash-latest | 1.95 | 7.51 | 17 |
 | 2026-11-03T21:15Z | `73e72ca` | baseline | global routing, before OPENROUTER_REGION=eu (live box) | ~anthropic/claude-sonnet-latest | 0.72 | 4.85 | 126 |
 | 2026-11-03T21:15Z | `73e72ca` | baseline | global routing, before OPENROUTER_REGION=eu (live box) | ~openai/gpt-latest | 1.67 | 4.70 | 148 |
+| 2026-11-15T19:55Z | `752fe69` | baseline | global routing, before OPENROUTER_REGION=eu (live box) | ~google/gemini-flash-latest | 1.34 | 5.76 | 16 |
+| 2026-11-15T19:55Z | `752fe69` | baseline | global routing, before OPENROUTER_REGION=eu (live box) | ~anthropic/claude-sonnet-latest | 2.32 | 5.37 | 130 |
+| 2026-11-15T19:55Z | `752fe69` | baseline | global routing, before OPENROUTER_REGION=eu (live box) | ~openai/gpt-latest | 1.50 | 3.91 | 152 |
+| 2026-11-15T20:24Z | `752fe69` | after | OPENROUTER_REGION=eu (live box) | ~google/gemini-flash-latest | 1.64 | 7.24 | 15 |
+| 2026-11-15T20:24Z | `752fe69` | after | OPENROUTER_REGION=eu (live box) | ~anthropic/claude-sonnet-latest | 2.45 | 5.83 | 143 |
+| 2026-11-15T20:24Z | `752fe69` | after | OPENROUTER_REGION=eu (live box) | ~openai/gpt-latest | 1.16 | 4.26 | 52 |
+| 2026-11-16T07:59Z | `e215016` | after | back to global routing (live box) | ~google/gemini-flash-latest | 1.78 | 4.37 | 14 |
+| 2026-11-16T07:59Z | `e215016` | after | back to global routing (live box) | ~anthropic/claude-sonnet-latest | 0.67 | 5.52 | 147 |

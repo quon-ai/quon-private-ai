@@ -29,8 +29,8 @@ def test_postcode_city_does_not_match_across_a_line_break():
     addresses = [d["value"] for d in detect_safety_net(text) if d["type"] == "ADDRESS"]
     assert addresses == [], f"postcode rule crossed a line: {addresses}"
     # ...while a real address on one line still works.
-    ok = [d["value"] for d in detect_safety_net("16540 Hohen Talbach") if d["type"] == "ADDRESS"]
-    assert ok == ["16540 Hohen Talbach"]
+    ok = [d["value"] for d in detect_safety_net("16999 Hohen Talbach") if d["type"] == "ADDRESS"]
+    assert ok == ["16999 Hohen Talbach"]
 
 
 def test_ocr_split_email_is_detected():

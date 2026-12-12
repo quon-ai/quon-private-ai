@@ -30,21 +30,6 @@ ignore = true
 effectiveUntil = 2027-02-01T00:00:00Z  # renew while requirements.txt is not a lockfile
 reason = "requirements.txt is not a lockfile: OSV reports floor versions for undeclared transitive deps (9 of 10 findings were against versions that are not installed). pip-audit owns Python and resolves it correctly."
 
-# --- npm: minimatch / glob ---------------------------------------------------
-# Both reach the tree only through build tooling: @capacitor/cli -> rimraf ->
-# glob -> minimatch, and eslint's config loader. Nothing served or run on the
-# server imports them. No non-major fix exists in either chain (npm's "fix"
-# is a downgrade to Capacitor 4); the expiry below is when to look again.
-[[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249"
-ignoreUntil = 2026-11-30T00:00:00Z
-reason = "minimatch ReDoS via glob patterns — dev/build tooling only (eslint config loader, Capacitor CLI); not in the served bundle or the server build."
-
-[[IgnoredVulns]]
-id = "GHSA-3g3m-2fjr-6pw4"
-ignoreUntil = 2026-11-30T00:00:00Z
-reason = "glob AbortSignal cancellation bypass — reached only via rimraf inside @capacitor/cli, a build-time tool; nothing at runtime uses glob."
-
 # --- Cargo: unmaintained / unsound crates with no upstream fix ---------------
 # A job that is always red stops being a signal, so everything fixable is
 # fixed rather than ignored: a lockfile bump where a patched release exists, a
@@ -69,6 +54,11 @@ reason = "glib 0.18.5 VariantStrIter unsoundness, fixed in 0.20 — same chain a
 id = "RUSTSEC-2023-0086"
 ignoreUntil = 2027-05-01T00:00:00Z
 reason = "lexical-core 0.7.6 soundness issues, fixed in 1.0 — via nom 5 <- imap 2.4 (the stable IMAP crate; imap 3 is still alpha). Parses numbers in IMAP responses from a server the user chose; the issues are UB on malformed float input, not an injection path. Revisit when imap 3 ships stable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-05-01T00:00:00Z
+reason = "chrono 0.4 unmaintained, informational, no known vulnerability — reached only via imap 2.4, the same chain as lexical-core above. Revisit when imap 3 ships stable."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"

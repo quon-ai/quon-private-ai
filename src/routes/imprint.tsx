@@ -1,71 +1,81 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 
-import { LegalShell, Section, Todo } from "@/components/quon/LegalPage";
+import { Fill, LegalShell, Section } from "@/components/quon/LegalPage";
+import { OPERATOR } from "@/lib/operator";
 
 export const Route = createFileRoute("/imprint")({
   component: ImprintPage,
 });
 
 function ImprintPage() {
+  // The VAT section exists only when there is a number to print, so the
+  // sections after it are numbered from here.
+  const after = OPERATOR.vatId ? 4 : 3;
   return (
     <LegalShell title="Impressum" current="/imprint">
       <Section n={1} title="Angaben gemäß § 5 DDG">
         <p>
-          <Todo>Anbieter: Name / Firma</Todo>
+          <Fill value={OPERATOR.name} missing="Anbieter: Name / Firma" />
           <br />
-          <Todo>Straße und Hausnummer</Todo>
+          <Fill
+            value={[OPERATOR.representativeLabel, OPERATOR.representative]
+              .filter(Boolean)
+              .join(": ")}
+            missing="Inhaber bzw. Rechtsform und Vertretungsberechtigte(r): Vor- und Nachname"
+          />
           <br />
-          <Todo>PLZ und Ort</Todo>
+          <Fill value={OPERATOR.street} missing="Straße und Hausnummer" />
           <br />
-          <Todo>Land</Todo>
+          <Fill value={OPERATOR.city} missing="PLZ und Ort" />
+          <br />
+          <Fill value={OPERATOR.country} missing="Land" />
         </p>
-        <p>
-          <Todo>Bei juristischen Personen: Rechtsform und Vertretungsberechtigte(r)</Todo>.{" "}
-          <Todo>Registergericht und Registernummer, falls vorhanden</Todo>.
-        </p>
+        {OPERATOR.register && <p>{OPERATOR.register}</p>}
       </Section>
 
       <Section n={2} title="Kontakt">
         <p>
-          E-Mail: <Todo>Kontakt-E-Mail</Todo>
-          <br />
-          Telefon: <Todo>Telefonnummer (optional)</Todo>
+          E-Mail:{" "}
+          {OPERATOR.email ? (
+            <a href={`mailto:${OPERATOR.email}`} className="text-quon-indigo hover:underline">
+              {OPERATOR.email}
+            </a>
+          ) : (
+            <Fill value="" missing="Kontakt-E-Mail" />
+          )}
+          {OPERATOR.phone && (
+            <>
+              <br />
+              Telefon: {OPERATOR.phone}
+            </>
+          )}
         </p>
       </Section>
 
-      <Section n={3} title="Umsatzsteuer">
+      {OPERATOR.vatId && (
+        <Section n={3} title="Umsatzsteuer">
+          <p>Umsatzsteuer-Identifikationsnummer gemäß § 27 a UStG: {OPERATOR.vatId}</p>
+        </Section>
+      )}
+
+      <Section n={after} title="Verantwortlich für den Inhalt nach § 18 Abs. 2 MStV">
         <p>
-          <Todo>
-            Umsatzsteuer-Identifikationsnummer gemäß § 27 a UStG, falls vorhanden – sonst diesen
-            Abschnitt entfernen
-          </Todo>
-          .
+          <Fill
+            value={OPERATOR.representative}
+            missing="Vor- und Nachname der verantwortlichen Person"
+          />
+          , Anschrift wie oben.
         </p>
       </Section>
 
-      <Section n={4} title="Verantwortlich für den Inhalt nach § 18 Abs. 2 MStV">
+      <Section n={after + 1} title="Verbraucherstreitbeilegung">
         <p>
-          <Todo>Name und Anschrift der verantwortlichen Person</Todo>.
+          Wir sind nicht bereit und nicht verpflichtet, an Streitbeilegungsverfahren vor einer
+          Verbraucherschlichtungsstelle teilzunehmen.
         </p>
       </Section>
 
-      <Section n={5} title="EU-Streitschlichtung">
-        <p>
-          Die Europäische Kommission stellt eine Plattform zur Online-Streitbeilegung (OS) bereit:{" "}
-          <span className="text-quon-text">https://ec.europa.eu/consumers/odr/</span>. Unsere
-          E-Mail-Adresse finden Sie oben.
-        </p>
-      </Section>
-
-      <Section n={6} title="Verbraucherstreitbeilegung / Universalschlichtungsstelle">
-        <p>
-          Wir sind <Todo>nicht bereit / nicht verpflichtet</Todo>, an Streitbeilegungsverfahren vor
-          einer Verbraucherschlichtungsstelle teilzunehmen.{" "}
-          <Todo>Formulierung je nach tatsächlicher Bereitschaft anpassen</Todo>.
-        </p>
-      </Section>
-
-      <Section n={7} title="Datenschutz">
+      <Section n={after + 2} title="Datenschutz">
         <p>
           Informationen zur Verarbeitung personenbezogener Daten finden Sie in unserer{" "}
           <Link to="/privacy" className="text-quon-indigo hover:underline">

@@ -199,7 +199,7 @@ export const settings = {
     "settings.alwaysRedactDescPre": "Words or values you list here are",
     "settings.alwaysRedactDescAlways": "always",
     "settings.alwaysRedactDescPost":
-      "replaced before a message leaves this device — even when automatic detection misses them. Good for your own name, address, customer or account numbers. One entry per line. End-to-end encrypted and synced across your devices.",
+      "replaced before a message goes to the AI provider — even when automatic detection misses them. Good for your own name, address, customer or account numbers. One entry per line. End-to-end encrypted and synced across your devices.",
     "settings.alwaysRedactPlaceholder": "Jakob\nMusterstraße 5, 10115 Berlin\nKundennummer 48213",
     "settings.savedAutoCaseInsensitive": "Saved automatically. Matching is case-insensitive.",
     "settings.redactListsHonesty":
@@ -458,7 +458,7 @@ export const settings = {
     "settings.alwaysRedactDescPre": "Wörter oder Werte, die du hier einträgst, werden",
     "settings.alwaysRedactDescAlways": "immer",
     "settings.alwaysRedactDescPost":
-      "ersetzt, bevor eine Nachricht dieses Gerät verlässt — selbst wenn die automatische Erkennung sie übersieht. Ideal für deinen eigenen Namen, deine Adresse, Kunden- oder Kontonummern. Ein Eintrag pro Zeile. Ende-zu-Ende-verschlüsselt und mit deinen Geräten synchronisiert.",
+      "ersetzt, bevor eine Nachricht an den KI-Anbieter geht — selbst wenn die automatische Erkennung sie übersieht. Ideal für deinen eigenen Namen, deine Adresse, Kunden- oder Kontonummern. Ein Eintrag pro Zeile. Ende-zu-Ende-verschlüsselt und mit deinen Geräten synchronisiert.",
     "settings.alwaysRedactPlaceholder": "Jakob\nMusterstraße 5, 10115 Berlin\nKundennummer 48213",
     "settings.savedAutoCaseInsensitive":
       "Automatisch gespeichert. Groß-/Kleinschreibung wird ignoriert.",

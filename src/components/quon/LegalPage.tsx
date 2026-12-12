@@ -4,7 +4,8 @@ import { AlertTriangle, ArrowLeft } from "lucide-react";
 import type { MessageKey } from "@/lib/i18n/catalog";
 import { translate, useT } from "@/lib/i18n/i18n";
 import type { Lang } from "@/lib/langPref";
-import { TERMS_EFFECTIVE_DATE, TERMS_IS_DRAFT, TERMS_VERSION } from "@/lib/legal";
+import { showsDraftNotice, TERMS_EFFECTIVE_DATE, TERMS_VERSION } from "@/lib/legal";
+import { OPERATOR } from "@/lib/operator";
 import { Logo } from "./Logo";
 
 const GRADIENT =
@@ -72,6 +73,11 @@ export function Todo({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** An operator field, or the placeholder naming what is still missing. */
+export function Fill({ value, missing }: { value: string; missing: string }) {
+  return value ? <>{value}</> : <Todo>{missing}</Todo>;
+}
+
 /** Shared shell for the legal pages (Nutzungsvereinbarung / Datenschutz / Impressum):
  *  gradient background, card, logo, "Stand · Version" line, the pre-launch draft
  *  banner, the page body, cross-links to the sibling documents and a back link. */
@@ -96,7 +102,7 @@ export function LegalShell({
           </p>
         </div>
 
-        {TERMS_IS_DRAFT && (
+        {showsDraftNotice(OPERATOR) && (
           <div className="mt-6 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>

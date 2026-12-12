@@ -670,6 +670,80 @@ def _occurrences(text: str, value: str, limit: int = _MAX_OCCURRENCES) -> list[i
     return out
 
 
+def _bare_streets_of_addresses(text: str, dets: list[dict]) -> list[dict]:
+    """ADDRESS claims for a street that is also written without its number.
+
+    "Ich wohne am Rehbergplatz. Die Adresse ist Rehbergplatz 4." - the full
+    address is found, and every detector reads the bare mention as part of the
+    same place and leaves it alone. The street of a detected address is known
+    to be an address in this text, so its bare mentions are redacted too.
+    """
+    addresses = [d.get("value", "") for d in dets if d.get("type") == "ADDRESS"]
+    have = {a.lower() for a in addresses}
+    # What is left once every detected address is taken out of the text.
+    rest = text
+    for a in sorted(addresses, key=len, reverse=True):
+        if a:
+            rest = rest.replace(a, "\n")
+    out: list[dict] = []
+    for a in addresses:
+        street = fallback.street_of_address(a)
+        if not street or street.lower() in have:
+            continue
+        if re.search(rf"(?<!\w){re.escape(street)}(?!\w)", rest):
+            have.add(street.lower())
+            out.append({"type": "ADDRESS", "value": street, "score": 1.0})
+    return out
+
+
+async def _street_names_among_places(
+    text: str, dets: list[dict], spans: list[dict], verdicts: dict[str, bool | None]
+) -> list[dict]:
+    """ADDRESS claims for the "place" spans that are street names.
+
+    GLiNER answers "address" for "wohnt in der Poststraße" and "place" for
+    "wohnt am Rehbergplatz"; "place" is a contrast label and never emitted, so
+    the second shape stayed readable. A street ending alone cannot decide it:
+    "Parkplatz" and "Bahnhof" carry one too and score just as high as places.
+    The second query in gliner_detect.street_name_keep can.
+
+    ``verdicts`` collects each answer by lowercased value so the cross-check
+    does not ask again. The number of candidates per request is capped: every
+    one costs model calls, and a text made of street-shaped words would
+    otherwise buy seconds of CPU. Candidates past the cap are not promoted.
+    """
+    import gliner_detect
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    for sp in spans:
+        if sp.get("label") != "place":
+            continue
+        value = sp.get("text", "").strip()
+        low = value.lower()
+        if not value or low in seen or not fallback.looks_like_street_name(value):
+            continue
+        seen.add(low)
+        # A name is capitalised throughout ("Rehbergplatz", "Alter Markt"); a
+        # span with a lowercase word is a noun phrase that happens to contain
+        # a street ending ("Der Gehweg vor dem Haus").
+        if any(tok[:1].islower() for tok in value.split()):
+            continue
+        # Only an identical claim makes this one redundant. "Rehbergplatz 4"
+        # elsewhere in the text does not cover a bare "Rehbergplatz".
+        if any(d.get("type") == "ADDRESS" and low == d.get("value", "").lower() for d in dets):
+            continue
+        if len(verdicts) >= settings.gliner_street_max_candidates:
+            break
+        keep = await asyncio.to_thread(
+            gliner_detect.street_name_keep, value, text, settings.gliner_street_floor
+        )
+        verdicts[low] = keep
+        if keep:
+            out.append({"type": "ADDRESS", "value": value, "score": float(sp.get("score", 0.0))})
+    return out
+
+
 async def scrub(
     text: str, options: ScrubOptions, api_key: str | None = None
 ) -> ScrubResponse:
@@ -713,6 +787,8 @@ async def scrub(
     # CPU-bound, so it goes off the event loop for the same reason spaCy does.
     # Contributes [] when the dependency or model is absent, so a deployment
     # without it behaves exactly as before.
+    # Street-name answers of this request, shared by the two places that ask.
+    street_verdicts: dict[str, bool | None] = {}
     if settings.gliner_enabled:
         import gliner_detect
 
@@ -769,7 +845,7 @@ async def scrub(
                 # ADDRESS: keep on EVIDENCE of a real place, drop the concept
                 # word. Evidence, in order of strength: a digit (house number or
                 # postcode - the net's whole address grammar), a street-type
-                # morpheme ("Poststraße", "Erdmannstr." - the beta caught the
+                # morpheme ("Poststraße", "Hartmannstr." - the beta caught the
                 # first digit-only gate leaking exactly this: "Peter wohnt in
                 # der Poststraße", GLiNER 0.96, dropped), or a PROPN token
                 # ("Am Dünenwald", "Berlin" - named places the morpheme list
@@ -836,11 +912,17 @@ async def scrub(
                 if sum(verdicts) * 2 >= len(verdicts):
                     kept_g.append(d)
             gliner_dets = kept_g
+        if settings.gliner_street_promotion:
+            gliner_dets = gliner_dets + await _street_names_among_places(
+                text, gliner_dets, gliner_spans, street_verdicts
+            )
         ner_detected = ner_detected + gliner_dets
     deterministic = fallback.detect_safety_net(text) if settings.safety_net else []
     # User's "always redact on device" terms - deterministic, top priority.
     custom = _detect_always_redact(text, options.always_redact)
     base = _merge(_merge(ner_detected, deterministic), custom)
+    if settings.address_street_propagation:
+        base = _merge(base, _bare_streets_of_addresses(text, base))
     ner_used = settings.ner_enabled and ner.is_ready()
 
     # GLiNER contrast veto - deliberately outside the LLM branch. Inside it the
@@ -945,6 +1027,26 @@ async def scrub(
                 settings.gliner_crosscheck_majority,
             )
             if keep is False:
+                # Not a person, but possibly a street: "Rehbergplatz" proposed
+                # as a name must end up redacted as an address, not cleared.
+                if settings.gliner_street_promotion and fallback.looks_like_street_name(value):
+                    low = value.lower()
+                    if low not in street_verdicts:
+                        street_verdicts[low] = await asyncio.to_thread(
+                            _gd.street_name_keep, value, text, settings.gliner_street_floor
+                        )
+                    is_street = street_verdicts[low]
+                else:
+                    is_street = False
+                if is_street:
+                    if not any(
+                        o.get("type") == "ADDRESS" and value.lower() == o.get("value", "").lower()
+                        for o in detected
+                    ):
+                        kept_cc.append(
+                            {"type": "ADDRESS", "value": value, "score": d.get("score", 0.0)}
+                        )
+                    continue
                 logger.debug("crosscheck drop: %r", value)
                 continue
             kept_cc.append(d)

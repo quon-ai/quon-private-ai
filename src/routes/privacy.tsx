@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 
-import { LegalShell, Section, Todo } from "@/components/quon/LegalPage";
+import { Fill, LegalShell, Section, Todo } from "@/components/quon/LegalPage";
+import { OPERATOR } from "@/lib/operator";
 
 export const Route = createFileRoute("/privacy")({
   component: PrivacyPage,
@@ -12,8 +13,14 @@ function PrivacyPage() {
       <Section n={1} title="Verantwortlicher">
         <p>
           Verantwortlicher im Sinne der Datenschutz-Grundverordnung (DSGVO) ist:{" "}
-          <Todo>Anbieter: Name / Firma</Todo>, <Todo>Anschrift</Todo>, <Todo>Kontakt-E-Mail</Todo>.
-          Einen Datenschutzbeauftragten haben wir <Todo>benannt / nicht benannt (prüfen)</Todo>.
+          <Fill value={OPERATOR.name} missing="Anbieter: Name / Firma" />,{" "}
+          <Fill
+            value={[OPERATOR.street, OPERATOR.city].filter(Boolean).join(", ")}
+            missing="Anschrift"
+          />
+          , <Fill value={OPERATOR.email} missing="Kontakt-E-Mail" />. Einen Datenschutzbeauftragten
+          haben wir{" "}
+          <Fill value={OPERATOR.dataProtectionOfficer} missing="benannt / nicht benannt" />.
         </p>
         <p>
           Diese Erklärung beschreibt, welche personenbezogenen Daten wir bei der Nutzung von QUON
@@ -99,20 +106,16 @@ function PrivacyPage() {
       <Section n={5} title="Übermittlung an KI-Anbieter (Auftrag/Weitergabe)">
         <p>
           Zur Beantwortung Ihrer Anfragen übermitteln wir den <strong>maskierten</strong> Text an
-          einen KI-Anbieter (derzeit vermittelt über <Todo>OpenRouter</Todo> bzw. von Ihnen selbst
+          einen KI-Anbieter (derzeit vermittelt über OpenRouter, Inc., USA, bzw. von Ihnen selbst
           hinterlegte Anbieter). Nicht erkannte personenbezogene Daten können dabei mitübermittelt
           werden (siehe Nutzungsvereinbarung Ziffer 6). Für den optionalen Cloud-Abgleich der
           Foto-Texterkennung wird das Bild einmalig an ein Vision-Modell übertragen; dies geschieht
           nur nach Ihrer ausdrücklichen Zustimmung im Einzelfall.
         </p>
         <p>
-          Dabei kann eine <strong>Übermittlung in Drittländer</strong> (z. B. USA) erfolgen. Wir
-          bemühen uns um geeignete Garantien nach Art. 44 ff. DSGVO (z. B.
-          EU-Standardvertragsklauseln, Angemessenheitsbeschluss).{" "}
-          <Todo>
-            Konkrete Anbieter, Rechtsgrundlage der Drittlandübermittlung und Garantien ergänzen
-          </Todo>
-          .
+          OpenRouter und die angebundenen Modellanbieter können die maskierten Anfragen in{" "}
+          <strong>Drittländern</strong>, insbesondere den USA, verarbeiten. Grundlage der
+          Übermittlung sind die EU-Standardvertragsklauseln (Art. 46 Abs. 2 lit. c DSGVO).
         </p>
       </Section>
 
@@ -121,26 +124,19 @@ function PrivacyPage() {
           Zur Erbringung des Dienstes setzen wir Dienstleister ein, die als Auftragsverarbeiter
           (Art. 28 DSGVO) für uns tätig werden, insbesondere:
         </p>
-        <ul className="list-disc space-y-1 pl-5">
-          <li>
-            <strong>E-Mail-Versand</strong> –{" "}
-            <Todo>Brevo (Sendinblue) o. a. – Anbieter/Anschrift</Todo>.
-          </li>
-          <li>
-            <strong>Netzwerk/Zugang</strong> –{" "}
-            <Todo>Cloudflare (Tunnel/CDN) – Anbieter/Anschrift</Todo>.
-          </li>
-          <li>
-            <strong>Hosting/Betrieb</strong> – <Todo>Hosting-/Serverstandort und Betreiber</Todo>.
-          </li>
-        </ul>
-        <p>
-          <Todo>
-            Vollständige Liste der Auftragsverarbeiter, jeweils mit Zweck und Standort, vor dem
-            Launch ergänzen und Auftragsverarbeitungsverträge abschließen
-          </Todo>
-          .
-        </p>
+        {OPERATOR.processors.length > 0 ? (
+          <ul className="list-disc space-y-1 pl-5">
+            {OPERATOR.processors.map((p) => (
+              <li key={p.purpose}>
+                <strong>{p.purpose}</strong> – {p.name}.
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>
+            <Todo>Auftragsverarbeiter, jeweils mit Zweck und Sitz</Todo>.
+          </p>
+        )}
       </Section>
 
       <Section n={7} title="Cookies und lokale Speicherung">
@@ -157,9 +153,12 @@ function PrivacyPage() {
         <p>
           Kontobezogene Daten speichern wir für die Dauer Ihres Kontos. Sie können Ihr Konto
           jederzeit in den Einstellungen löschen; dabei werden die serverseitig gespeicherten Daten
-          entfernt. Kurzlebige Daten wie Sitzungen und E-Mail-Token werden nach Ablauf automatisch
-          bereinigt. Protokolldaten werden nur so lange gespeichert, wie es für die genannten Zwecke
-          erforderlich ist. <Todo>Konkrete Aufbewahrungsfristen ergänzen</Todo>.
+          entfernt. Sitzungen verfallen nach 30 Tagen, Bestätigungs- und Zurücksetzungslinks nach 24
+          Stunden.{" "}
+          <Fill
+            value={OPERATOR.retention}
+            missing="Aufbewahrungsfristen für Sicherungen und Server-Protokolle"
+          />
         </p>
       </Section>
 
@@ -174,13 +173,15 @@ function PrivacyPage() {
           </li>
         </ul>
         <p>
-          Zur Ausübung genügt eine Nachricht an <Todo>Kontakt-E-Mail</Todo>. Hinweis: Aufgrund des
+          Zur Ausübung genügt eine Nachricht an{" "}
+          <Fill value={OPERATOR.email} missing="Kontakt-E-Mail" />. Hinweis: Aufgrund des
           Zero-Knowledge-Modells können wir verschlüsselte Inhalte nicht entschlüsseln; Auskunft und
           Löschung beziehen sich auf die uns tatsächlich zugänglichen Daten.
         </p>
         <p>
           Ihnen steht zudem ein Beschwerderecht bei einer Datenschutz-Aufsichtsbehörde zu (Art. 77
-          DSGVO), etwa der für <Todo>zuständige Aufsichtsbehörde</Todo>.
+          DSGVO). Für uns zuständig ist{" "}
+          <Fill value={OPERATOR.supervisoryAuthority} missing="zuständige Aufsichtsbehörde" />.
         </p>
       </Section>
 

@@ -22,6 +22,12 @@
 		-Server
 	}
 
+	# The demo takes one short text and has no account behind it.
+	@demo path /api/demo/*
+	request_body @demo {
+		max_size 64KB
+	}
+
 	handle_path /api/* {
 		reverse_proxy scrubber:8000 {
 			# Streaming (SSE chat relay): flush immediately.

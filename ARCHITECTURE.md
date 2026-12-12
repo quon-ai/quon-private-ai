@@ -444,6 +444,15 @@ means a guard that cannot decide keeps the detection:
 - **Per-claim guards:** a PERSON needs grammar evidence (a `PROPN` or an
   out-of-vocabulary token; it dies on a pronoun, a determiner, or a determiner
   child). An ADDRESS needs a digit, a street morpheme, or a `PROPN`.
+- **Street names among places:** GLiNER labels a street without a house number
+  ("wohnt am Rehbergplatz") as _place_, a label that is never emitted. A
+  _place_ span with a street ending gets a second query, "street name" against
+  "facility"; if "street name" wins it becomes an ADDRESS. The second query is
+  what keeps "Parkplatz" and "Bahnhof" readable. At most eight candidates per
+  request are asked about.
+- **The street of an address:** when "Rehbergplatz 4" is detected, a bare
+  "Rehbergplatz" elsewhere in the same text is redacted too. No model is
+  involved; the street is known from the full address.
 - **Contrast veto:** each PERSON is re-scored against company / software /
   product / job-title labels and dropped if one of those wins.
 - **Structural type validators:** a value must be _possible_ for its type.
@@ -451,7 +460,8 @@ means a guard that cannot decide keeps the detection:
   routing number).
 - **V1 cross-check:** every surviving PERSON gets one more GLiNER query over
   ±120 characters of context; a real score below 0.05 drops it, and no verdict
-  keeps it.
+  keeps it. A dropped claim that is a street name by the query above becomes an
+  ADDRESS instead: cleared of being a person must not mean left readable.
 
 There is **no LLM in this path.** The cloud PII-extraction tier was removed on
 2026-08-23; `fallback_mode: true` now means the _NER layer_ did not run

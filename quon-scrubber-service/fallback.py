@@ -335,7 +335,7 @@ _STREET_SUFFIX = (
     r"(?:stra(?:ß|ss)e|str\.|weg|platz|allee|gasse|ring|damm|ufer|steig|"
     r"chaussee|wall|markt|hof|graben)"
 )
-#: Does any token END in a street-type morpheme ("Poststraße", "Erdmannstr.",
+#: Does any token END in a street-type morpheme ("Poststraße", "Hartmannstr.",
 #: "Am Marktplatz")? Public because the ADDRESS gate in scrubber.py needs the
 #: same morphology the net uses - a second list would drift. This is the rule
 #: (morpheme) side of address evidence; the digit and PROPN sides live with the
@@ -348,7 +348,7 @@ def looks_like_street_name(value: str) -> bool:
 
 
 # Two shapes of German street name:
-#   glued    - "Poststraße", "Erdmannstr."           (one word ending in the morpheme)
+#   glued    - "Poststraße", "Hartmannstr."          (one word ending in the morpheme)
 #   hyphened - "Bertha-von-Suttner-Str.", "Willy-Brandt-Platz", "Kurt-Schumacher-Damm"
 # The hyphen chain starts capitalised, may contain lowercase particles (von, zu,
 # van), and ends with the suffix as its own segment. The beta caught the gap the
@@ -366,6 +366,16 @@ _STREET_WORD = (
 # match a 5-digit CUSTOMER NUMBER at the end of one line against the capitalised
 # first word of the NEXT one - "10023\nSeite" was redacted as an address, which
 # both mislabelled the number and swallowed "Seite". An address sits on one line.
+#: The street of a "street + house number" value: "Rehbergplatz" in
+#: "Rehbergplatz 4, 16999 Talbach".
+_STREET_HEAD_RE = re.compile(rf"^({_STREET_WORD})[^\S\n]\d")
+
+
+def street_of_address(value: str) -> str | None:
+    m = _STREET_HEAD_RE.match(value.strip())
+    return m.group(1) if m else None
+
+
 _ADDRESS_RE = re.compile(
     rf"\b{_STREET_WORD}[^\S\n]\d{{1,4}}(?:[^\S\n]?[a-z])?\b"
     rf"|\b\d{{5}}[^\S\n][A-ZÄÖÜ][a-zäöüß]+(?:[^\S\n][A-ZÄÖÜ][a-zäöüß]+)?\b"
@@ -393,7 +403,7 @@ _PLZ_CITY_RE = re.compile(
     r"\b\d{5}[^\S\n][A-ZÄÖÜ][a-zäöüß]+(?:[^\S\n][A-ZÄÖÜ][a-zäöüß]+)?\b"
 )
 
-#: "Am Dünenwald 60", "Erdmannstr. 45", "Dorfstraße 3a" - a capitalised word (or
+#: "Am Dünenwald 60", "Hartmannstr. 27", "Dorfstraße 3a" - a capitalised word (or
 #: two, for "Am Alten Markt 4") plus a house number. No suffix vocabulary: the
 #: postcode anchor is what makes this safe, so the shape can stay general.
 _STREET_LINE_RE = re.compile(

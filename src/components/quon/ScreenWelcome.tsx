@@ -6,7 +6,7 @@ const benefits = [
   {
     icon: Shield,
     title: "Protect your personal data",
-    desc: "Personal Data is scrubbed before anything leaves your device.",
+    desc: "Personal data is redacted before anything goes to the AI provider.",
   },
   {
     icon: Zap,

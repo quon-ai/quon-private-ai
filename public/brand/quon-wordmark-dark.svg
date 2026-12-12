@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 112" width="660" height="224" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-weight="800" font-size="96" letter-spacing="-2.4">
+  <text x="0" y="88" fill="#ffffff">QU</text>
+  <g transform="translate(150 18)">
+    <path d="M25 7H9v66h16" fill="none" stroke="#6e6bf4" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M39 7h16v66H39" fill="none" stroke="#6e6bf4" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="32" cy="40" r="9.5" fill="#ffffff"/>
+  </g>
+  <text x="222" y="88" fill="#ffffff">N</text>
+</svg>

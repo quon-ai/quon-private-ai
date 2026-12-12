@@ -58,11 +58,11 @@ export const chat = {
     "chat.skip.disabled": "AI enrichment is turned off",
     // Intro / composer defaults
     "chat.introMessage":
-      "Hi! I'm your private AI gateway. Type a message and QUON removes personal " +
-      "data locally before it ever reaches a model provider. The panel below each " +
-      "message shows exactly what was redacted.",
+      "Hi! I'm your private AI gateway. Type a message and QUON replaces the personal " +
+      "data it detects with placeholders before anything goes to the AI provider. " +
+      "The panel below each message shows exactly what was redacted.",
     "chat.onboardingIntroMessage":
-      "Try it: type your name and email below — I'll show you exactly what leaves your device.",
+      "Try it: type your name and email below — I'll show you exactly what the AI provider gets to see.",
     "chat.onboardingPlaceholder": "e.g. Hi, I'm Anna Müller, reach me at anna@mail.com",
     "chat.placeholder": "Ask anything, keep your data personal",
 
@@ -383,12 +383,12 @@ export const chat = {
     "chat.skip.unconfigured": "es ist kein KI-Schlüssel konfiguriert",
     "chat.skip.disabled": "die KI-Anreicherung ist ausgeschaltet",
     "chat.introMessage":
-      "Hallo! Ich bin dein privates KI-Gateway. Schreib einfach los — QUON entfernt " +
-      "persönliche Daten direkt auf deinem Gerät, bevor sie überhaupt bei einem " +
-      "Modellanbieter ankommen. Unter jeder Nachricht siehst du genau, was geschwärzt wurde.",
+      "Hallo! Ich bin dein privates KI-Gateway. Schreib einfach los — QUON ersetzt " +
+      "erkannte persönliche Daten durch Platzhalter, bevor deine Nachricht an den " +
+      "KI-Anbieter geht. Unter jeder Nachricht siehst du genau, was geschwärzt wurde.",
     "chat.onboardingIntroMessage":
       "Probier's aus: Schreib unten deinen Namen und deine E-Mail-Adresse — ich zeig dir " +
-      "genau, was dein Gerät verlässt.",
+      "genau, was der KI-Anbieter zu sehen bekommt.",
     "chat.onboardingPlaceholder":
       "z. B. Hallo, ich bin Anna Müller, erreichbar unter anna@mail.com",
     "chat.placeholder": "Frag alles — deine Daten bleiben privat",

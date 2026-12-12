@@ -816,11 +816,161 @@ def test_an_address_claim_without_a_digit_is_the_name_of_an_address(monkeypatch)
     assert any(e.type == "ADDRESS" and "Dünenwald" in e.value for e in r.entities)
 
     r = asyncio.run(
-        scrub("Julia Talberg wohnt Erdmannstr. 45, 16540 Hohen Talbach.",
+        scrub("Julia Talberg wohnt Hartmannstr. 27, 16999 Hohen Talbach.",
               ScrubOptions(language="de"))
     )
     addrs = {e.value for e in r.entities if e.type == "ADDRESS"}
-    assert "Erdmannstr. 45" in addrs and "16540 Hohen Talbach" in addrs
+    assert "Hartmannstr. 27" in addrs and "16999 Hohen Talbach" in addrs
+
+
+def test_a_bare_street_name_is_redacted_as_an_address(monkeypatch):
+    """GLiNER labels a street without a house number as "place", which is
+    never emitted. A second, narrower query turns it into an ADDRESS."""
+    from config import settings as _settings
+    _require_gliner()
+
+    from scrubber import scrub
+
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    for text, street in [
+        ("Herr Sandberg wohnt am Rehbergplatz.", "Rehbergplatz"),
+        ("Frau Talberg zieht in den Ahornweg.", "Ahornweg"),
+        ("Ich wohne in der Gartengasse.", "Gartengasse"),
+    ]:
+        r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+        assert street not in r.scrubbed, text
+        assert ("ADDRESS", street) in [(e.type, e.value) for e in r.entities], text
+
+
+def test_an_ordinary_noun_with_a_street_ending_stays_readable(monkeypatch):
+    """"Parkplatz" ends like a street and scores as a place just as high; the
+    street-name query is what tells it from "Rehbergplatz"."""
+    from config import settings as _settings
+    _require_gliner()
+
+    from scrubber import scrub
+
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    for text in [
+        "Ich habe keinen Parkplatz gefunden.",
+        "Ich hole dich am Bahnhof ab.",
+        "Die Kinder sind auf dem Spielplatz.",
+        "Im Supermarkt war die Milch ausverkauft.",
+    ]:
+        r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+        assert [e for e in r.entities if e.type == "ADDRESS"] == [], text
+        assert r.scrubbed == text
+
+
+def test_a_street_proposed_as_a_person_ends_up_an_address(monkeypatch):
+    """The cross-check clears a street name of being a person. Clearing must
+    not leave it readable: it is retyped, not dropped."""
+    from config import settings as _settings
+    _require_gliner()
+
+    def _mixed(text, lang):
+        return [
+            {"type": "PERSON", "value": "Herr Sandberg", "score": 0.85},
+            {"type": "PERSON", "value": "Rehbergplatz", "score": 0.85, "tentative": True},
+        ]
+
+    monkeypatch.setattr(ner, "detect_ner", _mixed)
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+    monkeypatch.setattr(_settings, "gliner_person_crosscheck", True)
+    from scrubber import scrub
+
+    r = asyncio.run(scrub("Herr Sandberg wohnt am Rehbergplatz.", ScrubOptions(language="de")))
+    assert "Sandberg" not in r.scrubbed
+    assert "Rehbergplatz" not in r.scrubbed
+    assert ("ADDRESS", "Rehbergplatz") in [(e.type, e.value) for e in r.entities]
+    assert ("PERSON", "Rehbergplatz") not in [(e.type, e.value) for e in r.entities]
+
+
+def test_the_street_check_adds_nothing_without_a_verdict(monkeypatch):
+    """No verdict from the street query must not turn a place into an address."""
+    import gliner_detect
+    import scrubber
+
+    monkeypatch.setattr(gliner_detect, "street_name_keep", lambda *a, **k: None)
+    spans = [{"label": "place", "text": "Rehbergplatz", "score": 0.9}]
+    among = scrubber._street_names_among_places
+    assert asyncio.run(among("am Rehbergplatz", [], spans, {})) == []
+
+    monkeypatch.setattr(gliner_detect, "street_name_keep", lambda *a, **k: True)
+    verdicts: dict = {}
+    got = asyncio.run(among("am Rehbergplatz", [], spans, verdicts))
+    assert [(d["type"], d["value"]) for d in got] == [("ADDRESS", "Rehbergplatz")]
+    assert verdicts == {"rehbergplatz": True}
+    # The same street with a house number elsewhere does not cover the bare one.
+    with_number = [{"type": "ADDRESS", "value": "Rehbergplatz 4"}]
+    assert len(asyncio.run(among("x", with_number, spans, {}))) == 1
+    # A noun phrase, a non-street place, an identical claim and another label add nothing.
+    for dets, sp in [
+        ([], [{"label": "place", "text": "Der Gehweg vor dem Haus", "score": 0.9}]),
+        ([], [{"label": "place", "text": "Berlin", "score": 0.9}]),
+        ([{"type": "ADDRESS", "value": "Rehbergplatz"}], spans),
+        ([], [{"label": "company", "text": "Rehbergplatz", "score": 0.9}]),
+    ]:
+        assert asyncio.run(among("x", dets, sp, {})) == []
+
+
+def test_the_street_check_asks_about_a_bounded_number_of_candidates(monkeypatch):
+    """Every candidate costs model calls; a text of street-shaped words must
+    not buy an unbounded number of them."""
+    import gliner_detect
+    import scrubber
+    from config import settings as _settings
+
+    calls: list[str] = []
+
+    def _count(value, *a, **k):
+        calls.append(value)
+        return True
+
+    monkeypatch.setattr(gliner_detect, "street_name_keep", _count)
+    monkeypatch.setattr(_settings, "gliner_street_max_candidates", 3)
+    spans = [{"label": "place", "text": f"Testweg{c}platz", "score": 0.9} for c in "abcdefgh"]
+    got = asyncio.run(scrubber._street_names_among_places("x", [], spans, {}))
+    assert len(calls) == 3 and len(got) == 3
+
+
+def test_a_bare_street_stays_redacted_beside_its_full_address(monkeypatch):
+    """The full address elsewhere in the text is a different claim; the bare
+    street name needs its own."""
+    from config import settings as _settings
+    _require_gliner()
+
+    from scrubber import scrub
+
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    text = "Ich wohne am Rehbergplatz. Die volle Adresse ist Rehbergplatz 4, 16999 Talbach."
+    r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+    assert "Rehbergplatz" not in r.scrubbed
+
+
+def test_the_street_of_an_address_is_redacted_where_it_stands_alone():
+    """No model needed: the street is known from the full address."""
+    from scrubber import _bare_streets_of_addresses, scrub
+
+    r = asyncio.run(
+        scrub("Der Ahornweg ist ruhig. Wir ziehen in den Ahornweg 12.", ScrubOptions(language="de"))
+    )
+    assert "Ahornweg" not in r.scrubbed
+
+    full = [{"type": "ADDRESS", "value": "Bertha-von-Suttner-Str. 1", "score": 1.0}]
+    got = _bare_streets_of_addresses("Bertha-von-Suttner-Str. 1 liegt an der Bertha-von-Suttner-Str.", full)
+    assert [d["value"] for d in got] == ["Bertha-von-Suttner-Str."]
+    # Nothing to add when the street never stands alone, is already claimed,
+    # or the address has no street in front of a number.
+    assert _bare_streets_of_addresses("Ahornweg 12", [{"type": "ADDRESS", "value": "Ahornweg 12"}]) == []
+    both = [{"type": "ADDRESS", "value": "Ahornweg 12"}, {"type": "ADDRESS", "value": "Ahornweg"}]
+    assert _bare_streets_of_addresses("Ahornweg 12, im Ahornweg", both) == []
+    assert _bare_streets_of_addresses("16999 Talbach, Talbach", [{"type": "ADDRESS", "value": "16999 Talbach"}]) == []
+    # A longer word that merely starts with the street is not a mention of it.
+    assert _bare_streets_of_addresses("Ahornweg 12, Ahornwegfest", [{"type": "ADDRESS", "value": "Ahornweg 12"}]) == []
 
 
 def test_code_identifiers_are_not_people():
@@ -1198,7 +1348,7 @@ def test_hyphenated_street_names_are_caught_whole():
 
     for line in ("Bertha-von-Suttner-Str. 1", "Willy-Brandt-Platz 2",
                  "Kurt-Schumacher-Damm 33a", "Konrad-Adenauer-Ufer 11",
-                 "Erdmannstr. 45", "Poststraße 7"):
+                 "Hartmannstr. 27", "Poststraße 7"):
         m = fallback._ADDRESS_RE.search(line)
         assert m is not None and m.group(0) == line, line
     # ...and hyphenated non-streets stay out: whole-pattern IGNORECASE would

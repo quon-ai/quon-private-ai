@@ -15,8 +15,20 @@ since 1.0.
 - The contributor guides describe this edition: detection is its extension point, and the features of the hosted product are no longer presented as part of this repository.
 - Dependency refresh across frontend and backend: every minor and patch update within the declared ranges, trafilatura 2.3.1 for URL extraction, and the GitHub Actions cache and OSV scanner on their current majors. The backend requirement floors now name the versions the test suite runs against.
 
+- A street name without a house number is redacted when GLiNER is on. "Herr Sandberg wohnt am Rehbergplatz." used to keep the street: the model labels such names as a place, not an address. A place with a street ending now gets a second, narrower query and becomes an address if it confirms; everyday nouns such as "Parkplatz" stay readable. `GLINER_STREET_PROMOTION=false` switches it off.
+
+- The street of a detected address is redacted where it stands alone in the same text: with "Rehbergplatz 4" found, a bare "Rehbergplatz" no longer stays readable. This works without GLiNER. `ADDRESS_STREET_PROPAGATION=false` switches it off.
+
+- The app describes redaction by what it does: personal data QUON detects is replaced before a message goes to the AI provider. The welcome message, the demo steps and a few hints no longer say this happens on your device; detection runs on the QUON server you use.
+
+- The draft notice on the legal pages shows only while `src/lib/operator.ts` is blank. That file now also carries the data protection officer statement, the processor list, the retention periods and the supervisory authority, and the privacy notice prints them. The privacy notice names OpenRouter, Inc. and the legal basis for the transfer, and states when sessions and e-mail links expire.
+
+- The legal pages (imprint, privacy notice, terms) print the operator's name, address and contact from one file, `src/lib/operator.ts`. Fill it in for your installation; a field left empty shows as a placeholder on the page. The imprint no longer links the EU online dispute resolution platform, which was shut down in July 2025.
+
 ### Security
 
+- The app ships its typeface instead of loading it from Google Fonts. No page of the app makes a request to a font host any more, and the content security policy no longer allows one.
+- The scrub demo can no longer crowd out signed-in users. It runs one request at a time (`DEMO_SCRUB_MAX_CONCURRENT`, default 1) and refuses the rest immediately; the limits fit that single slot (5 a minute per IP, `DEMO_SCRUB_GLOBAL_PER_MINUTE` now defaults to 15); a request body over 64 KB is refused before it is parsed, in the backend and in the example Caddy configuration. If you set `DEMO_SCRUB_GLOBAL_PER_MINUTE` yourself, check that the value still suits your host.
 - The lockfile no longer resolves the glob and minimatch versions covered by GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249. Both sat on development-only paths (the linter and the Capacitor CLI); the minimatch fix is a scoped override until typescript-eslint moves its own range.
 
 ## [1.0.0] - 2026-11-08

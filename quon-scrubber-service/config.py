@@ -248,6 +248,19 @@ class Settings(BaseSettings):
     gliner_crosscheck_floor: float = 0.05
 
     gliner_veto_min_score: float = 0.80
+    # A bare street name ("wohnt am Rehbergplatz") is labelled "place" by the
+    # main pass and would never be emitted. A "place" span with a street
+    # ending is redacted as ADDRESS when a second query, "street name" against
+    # "facility", confirms it at this score. The second query is what keeps
+    # "Parkplatz" and "Bahnhof" readable.
+    gliner_street_promotion: bool = True
+    gliner_street_floor: float = 0.60
+    # Candidates asked about per request. Each costs up to four model calls;
+    # real documents produce a handful, a hostile text could produce dozens.
+    gliner_street_max_candidates: int = 8
+    # The street of a detected "street + number" address is redacted where it
+    # stands alone in the same text. Needs no model.
+    address_street_propagation: bool = True
     #: "" (fp32) or "int8". Leave it empty - measured on the production box,
     #: torch dynamic int8 destroys this model:
     #:
@@ -323,7 +336,8 @@ class Settings(BaseSettings):
     # visitor together, so the demo cannot take the detector away from users.
     demo_scrub_enabled: bool = False
     demo_scrub_max_chars: int = 2000
-    demo_scrub_global_per_minute: int = 300
+    demo_scrub_global_per_minute: int = 15
+    demo_scrub_max_concurrent: int = 1
     # Where an interested visitor goes from the demo: a waiting-list page and
     # a contact address, both optional. Empty = the page offers sign-in instead.
     demo_contact_url: str = ""

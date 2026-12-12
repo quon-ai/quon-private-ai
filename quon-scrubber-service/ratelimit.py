@@ -23,8 +23,10 @@ from config import settings
 # that real users are unaffected, tight enough to stop automated abuse.
 _RULES: list[tuple[str, int, int]] = [
     # The scrub-only demo, no account behind it: a human pastes a few texts,
-    # a script pastes thousands. The endpoint adds a process-wide ceiling.
-    ("/demo/scrub", 30, 60),
+    # a script pastes thousands. One full-length text costs seconds of
+    # detection, so the allowance is small. The endpoint adds a process-wide
+    # ceiling and runs one request at a time.
+    ("/demo/scrub", 5, 60),
     ("/auth/login", 20, 60),
     ("/auth/register", 10, 3600),
     ("/auth/kdf", 60, 60),
@@ -123,3 +125,86 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     )
                 break
         return await call_next(request)
+
+
+class Slots:
+    """A fixed number of holders at once. A caller that finds none free is
+    refused immediately; nothing queues."""
+
+    def __init__(self) -> None:
+        self._held = 0
+        self._lock = threading.Lock()
+
+    def try_acquire(self, limit: int) -> bool:
+        with self._lock:
+            if self._held >= limit:
+                return False
+            self._held += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._held = max(0, self._held - 1)
+
+
+# The demo shares the detector with signed-in users. Its slots bound how much
+# of it visitors can occupy at once.
+demo_slots = Slots()
+
+
+# (path-prefix, max body bytes) for endpoints with no account behind them.
+_BODY_LIMITS: list[tuple[str, int]] = [
+    ("/demo/scrub", 64 * 1024),
+]
+
+
+class BodyLimitMiddleware:
+    """Refuse an oversized body on the listed paths before anything parses it.
+
+    The body is read here, up to the limit, and replayed to the app, so a
+    request without a Content-Length is bounded as well.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        limit = None
+        if scope["type"] == "http":
+            path = scope["path"]
+            limit = next((n for prefix, n in _BODY_LIMITS if path.startswith(prefix)), None)
+        if limit is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def refuse() -> None:
+            response = JSONResponse({"detail": "request body too large"}, status_code=413)
+            await response(scope, receive, send)
+
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > limit:
+            await refuse()
+            return
+
+        body = b""
+        more = True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            if len(body) > limit:
+                await refuse()
+                return
+
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)

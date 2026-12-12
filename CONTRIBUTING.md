@@ -18,10 +18,7 @@ Two components, talking over HTTP.
 
 ```bash
 npm install   # no flags needed: .npmrc pins legacy-peer-deps=true for the repo
-cp .env.example .env
-# then set VITE_QUON_API_URL=/api in .env; the shipped default points straight
-# at :8000, which is cross-origin: the session cookie is SameSite=Lax, is never
-# sent, and login fails with no error message at all.
+cp .env.example .env             # ships VITE_QUON_API_URL=/api: same-origin via the Vite proxy
 npm run dev                      # http://localhost:8080 (proxies /api to the backend)
 ```
 

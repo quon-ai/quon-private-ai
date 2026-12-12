@@ -257,6 +257,9 @@ else:
 # headers are applied even to 429 responses.
 app.add_middleware(ratelimit.RateLimitMiddleware)
 app.add_middleware(CORSMiddleware, **_cors_kwargs)
+# Added last, so it runs first: an oversized body is refused before any other
+# layer reads it.
+app.add_middleware(ratelimit.BodyLimitMiddleware)
 
 app.include_router(auth.router)
 app.include_router(account.router)
@@ -300,8 +303,10 @@ async def demo_scrub_endpoint(request: DemoScrubRequest) -> ScrubResponse:
 
     Off unless DEMO_SCRUB_ENABLED (404, so the surface does not exist on a
     self-hosted instance by default). Capped in length (413), rate-limited per
-    IP by the middleware (429) and process-wide here (503). The text is handled
-    for this one request and is neither stored nor logged; no model is called.
+    IP by the middleware (429), and bounded here both per minute and in how
+    many run at once (503), so visitors cannot take the detector away from
+    signed-in users. The text is handled for this one request and is neither
+    stored nor logged; no model is called.
     """
     if not settings.demo_scrub_enabled:
         raise HTTPException(status_code=404, detail="demo not enabled")
@@ -310,17 +315,25 @@ async def demo_scrub_endpoint(request: DemoScrubRequest) -> ScrubResponse:
             status_code=413,
             detail=f"demo texts are limited to {settings.demo_scrub_max_chars} characters",
         )
-    if not ratelimit.allow_global("demo-scrub", settings.demo_scrub_global_per_minute, 60):
-        raise HTTPException(status_code=503, detail="demo busy, try again in a minute")
-    # The indexed style the app uses ([EMAIL_1]); the plain default would hand the
-    # page [EMAIL], which its placeholder regex does not recognise.
-    options = ScrubOptions(
-        language="auto",
-        language_hint=request.language_hint,
-        show_entities=True,
-        placeholder_style="indexed",
-    )
-    return await scrubber.scrub(request.text, options)
+    busy = HTTPException(status_code=503, detail="demo busy, try again in a minute")
+    # A request that finds no free slot is refused before it counts against
+    # the ceiling, so a flood cannot spend the minute's allowance.
+    if not ratelimit.demo_slots.try_acquire(settings.demo_scrub_max_concurrent):
+        raise busy
+    try:
+        if not ratelimit.allow_global("demo-scrub", settings.demo_scrub_global_per_minute, 60):
+            raise busy
+        # The indexed style the app uses ([EMAIL_1]); the plain default would hand
+        # the page [EMAIL], which its placeholder regex does not recognise.
+        options = ScrubOptions(
+            language="auto",
+            language_hint=request.language_hint,
+            show_entities=True,
+            placeholder_style="indexed",
+        )
+        return await scrubber.scrub(request.text, options)
+    finally:
+        ratelimit.demo_slots.release()
 
 
 @app.post("/ocr/cloud", response_model=OcrCloudResponse)

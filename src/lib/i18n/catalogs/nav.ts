@@ -65,9 +65,9 @@ export const nav = {
     "nav.statusActiveDetail":
       "Protecting your data — personal info is removed before anything is sent to a provider.",
     "nav.statusFallbackDetail":
-      "Local detection active — names and patterns (emails, phones, IBANs, amounts) are removed via on-device NER. LLM enrichment is offline, so some context-dependent items may be missed.",
+      "Local detection active — names and patterns (emails, phones, IBANs, amounts) are removed by the built-in detection. LLM enrichment is offline, so some context-dependent items may be missed.",
     "nav.statusOfflineDetail":
-      "Scrubber unreachable — sending is paused so nothing leaves your device unprotected. Start quon-scrubber-service to re-enable.",
+      "Scrubber unreachable — sending is paused so nothing reaches the AI provider unprotected. Start quon-scrubber-service to re-enable.",
     "nav.statusLoadingDetail": "Checking protection status…",
     "nav.statusVersion": "v{version}",
 
@@ -81,7 +81,7 @@ export const nav = {
     "nav.askSend": "Send and open the chat",
     "nav.continueChat": "or continue “{title}” →",
     "nav.firstChatHint":
-      "Your first private chat — personal data is filtered on your device before anything is sent.",
+      "Your first private chat — personal data is filtered before anything goes to the AI provider.",
 
     // ScreenDashboard - biometric offer card
     "nav.bioOfferTitle": "Unlock faster next time",
@@ -288,9 +288,9 @@ export const nav = {
     "nav.statusActiveDetail":
       "Deine Daten sind geschützt — persönliche Infos werden entfernt, bevor irgendetwas an einen Anbieter geht.",
     "nav.statusFallbackDetail":
-      "Lokale Erkennung aktiv — Namen und Muster (E-Mails, Telefonnummern, IBANs, Beträge) werden direkt auf dem Gerät erkannt und entfernt. Die LLM-Anreicherung ist offline, daher werden manche kontextabhängigen Angaben womöglich übersehen.",
+      "Lokale Erkennung aktiv — Namen und Muster (E-Mails, Telefonnummern, IBANs, Beträge) werden von der eingebauten Erkennung gefunden und entfernt. Die LLM-Anreicherung ist offline, daher werden manche kontextabhängigen Angaben womöglich übersehen.",
     "nav.statusOfflineDetail":
-      "Der Scrubber ist nicht erreichbar — das Senden ist pausiert, damit nichts ungeschützt dein Gerät verlässt. Starte quon-scrubber-service, um ihn wieder zu aktivieren.",
+      "Der Scrubber ist nicht erreichbar — das Senden ist pausiert, damit nichts ungeschützt beim KI-Anbieter ankommt. Starte quon-scrubber-service, um ihn wieder zu aktivieren.",
     "nav.statusLoadingDetail": "Schutzstatus wird geprüft …",
     "nav.statusVersion": "v{version}",
 
@@ -302,7 +302,7 @@ export const nav = {
     "nav.askSend": "Senden und Chat öffnen",
     "nav.continueChat": "oder „{title}“ fortsetzen →",
     "nav.firstChatHint":
-      "Dein erster privater Chat — persönliche Daten werden auf deinem Gerät gefiltert, bevor etwas gesendet wird.",
+      "Dein erster privater Chat — persönliche Daten werden gefiltert, bevor etwas an den KI-Anbieter geht.",
 
     "nav.bioOfferTitle": "Beim nächsten Mal schneller entsperren",
     "nav.bioOfferBody":

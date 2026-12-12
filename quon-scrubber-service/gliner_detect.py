@@ -216,6 +216,52 @@ def person_crosscheck_keep(
         return None
 
 
+#: The street-name question. "facility" gives the model a second place to put
+#: "Parkplatz" and "Bahnhof"; asked about streets alone it calls every
+#: place-like noun a street.
+_STREET_LABELS: tuple[str, ...] = ("street name", "facility")
+
+
+def street_name_keep(
+    value: str, text: str, floor: float, context_chars: int = 120
+) -> bool | None:
+    """Is ``value`` a street name where it stands? None = no verdict.
+
+    The main pass labels a bare street name ("wohnt am Rehbergplatz") as
+    "place", the label it also gives "Parkplatz", and "place" is never emitted.
+    This asks the narrower question over the value's own context. True only
+    when "street name" is the best label for the value, at ``floor`` or above,
+    in more than half of the sampled occurrences. The caller adds a redaction
+    on True, so anything short of that, including no verdict, adds nothing.
+    """
+    model = _get_model()
+    if not model:
+        return None
+    try:
+        low = value.lower()
+        hits = 0
+        seen = 0
+        at = text.find(value)
+        while at >= 0 and seen < _CROSSCHECK_MAX_WINDOWS:
+            window = text[max(0, at - context_chars): at + len(value) + context_chars]
+            best: dict[str, float] = {}
+            for e in model.predict_entities(window, list(_STREET_LABELS), threshold=0.05):
+                ev = e.get("text", "").lower()
+                if low in ev or ev in low:
+                    label = e.get("label", "")
+                    best[label] = max(best.get(label, 0.0), float(e.get("score", 0.0)))
+            street = best.get("street name", 0.0)
+            if street >= floor and street >= max(best.values(), default=0.0):
+                hits += 1
+            seen += 1
+            at = text.find(value, at + 1)
+        if not seen:
+            return None
+        return hits * 2 > seen
+    except Exception:  # noqa: BLE001 - no verdict, never a crash
+        return None
+
+
 def _worker_count(n_chunks: int) -> int:
     """Concurrency for chunk scoring - never more workers than chunks."""
     if n_chunks <= 1:

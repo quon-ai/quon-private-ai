@@ -71,8 +71,8 @@ function buildCsp(nonce: string, userExtra: string | null): string {
     // fix: isolate the OCR engine in a separate-origin sandbox iframe (its own,
     // eval-allowing CSP).
     `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval' 'unsafe-eval'`,
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
     "img-src 'self' data: blob:",
     // huggingface.co + CDN mirrors: embedding model download; cdn.jsdelivr.net:
     // Transformers.js + PaddleOCR ONNX-runtime WASM binaries;

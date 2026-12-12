@@ -19,8 +19,7 @@ export const Route = createFileRoute("/chat")({
       { title: "Chat — QUON" },
       {
         name: "description",
-        content:
-          "Chat across providers with personal data filtered locally before it leaves your device.",
+        content: "Chat across providers with personal data filtered before it reaches them.",
       },
     ],
   }),

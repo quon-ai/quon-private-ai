@@ -1,13 +1,13 @@
 @import "tailwindcss" source(none);
 @import "tw-animate-css";
+/* Inter ships with the app: no request leaves for a font host. */
+@import "@fontsource-variable/inter";
 @source "../src";
-/* Inter is loaded via a <link> in src/routes/__root.tsx - a remote @import
-   here breaks the lightningcss build (it tries to bundle the URL as a file). */
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Inter", system-ui, sans-serif;
+  --font-sans: "Inter Variable", "Inter", system-ui, sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);

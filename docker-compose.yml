@@ -87,7 +87,8 @@ services:
       # The scrub-only demo at /demo (docs/self-hosting.md): off unless set.
       DEMO_SCRUB_ENABLED: ${DEMO_SCRUB_ENABLED:-false}
       DEMO_SCRUB_MAX_CHARS: ${DEMO_SCRUB_MAX_CHARS:-2000}
-      DEMO_SCRUB_GLOBAL_PER_MINUTE: ${DEMO_SCRUB_GLOBAL_PER_MINUTE:-300}
+      DEMO_SCRUB_GLOBAL_PER_MINUTE: ${DEMO_SCRUB_GLOBAL_PER_MINUTE:-15}
+      DEMO_SCRUB_MAX_CONCURRENT: ${DEMO_SCRUB_MAX_CONCURRENT:-1}
       DEMO_CONTACT_URL: ${DEMO_CONTACT_URL:-}
       DEMO_CONTACT_EMAIL: ${DEMO_CONTACT_EMAIL:-}
       # --- SMTP (email verification). Empty SMTP_HOST -> links only logged. ---
