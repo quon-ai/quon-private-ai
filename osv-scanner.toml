@@ -30,6 +30,20 @@ ignore = true
 effectiveUntil = 2027-02-01T00:00:00Z  # renew while requirements.txt is not a lockfile
 reason = "requirements.txt is not a lockfile: OSV reports floor versions for undeclared transitive deps (9 of 10 findings were against versions that are not installed). pip-audit owns Python and resolves it correctly."
 
+# --- npm: tar 7 under the Capacitor CLI -------------------------------------
+# @capacitor/cli pins tar ^7; every open tar advisory is fixed in 8.x, a major
+# the CLI has not adopted. The CLI is a devDependency that runs on the
+# developer's machine at Android build time (`cap sync`), with archives it
+# fetched itself; it is not in the server image, not in the browser bundle, and
+# the production audit (scripts/check-audit.mjs, --omit=dev) does not see it.
+# Delete this entry when @capacitor/cli depends on tar 8.
+[[PackageOverrides]]
+name = "tar"
+ecosystem = "npm"
+ignore = true
+effectiveUntil = 2027-03-01T00:00:00Z  # renew only if the CLI still pins tar 7
+reason = "tar 7.5 reached only via @capacitor/cli (devDependency, Android build tooling on the developer machine); fixes are in tar 8, a major the CLI does not accept yet. Not in the server image or the browser bundle."
+
 # --- Cargo: unmaintained / unsound crates with no upstream fix ---------------
 # A job that is always red stops being a signal, so everything fixable is
 # fixed rather than ignored: a lockfile bump where a patched release exists, a
