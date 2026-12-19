@@ -24,9 +24,11 @@ from spaCy/Presidio NER, from GLiNER (when `gliner_enabled` is set) and from
 the safety net in `fallback.detect_safety_net`; the user's always-redact terms
 join as type CUSTOM. The merged claims pass the guard chain: the GLiNER
 contrast veto for PERSON, the structural validators
-(`_drop_label_only_identifiers`, `_drop_structurally_impossible`), the GLiNER
+(`_drop_label_only_identifiers`, `_drop_structurally_impossible`), the
+noun-phrase gate for PERSON (`_drop_noun_phrase_persons`), the GLiNER
 cross-check on every surviving PERSON, the relative-duration drop for DATE, and
-the user's never-redact list. `pseudonymize()` replaces spans by position.
+the user's never-redact list. `pseudonymize()` replaces spans by position and
+leaves a placeholder that is already in the text alone.
 Every guard errs toward redaction: a guard that cannot decide keeps the claim.
 
 Entity types and placeholders are defined once in `entities.py`. The GLiNER

@@ -86,12 +86,13 @@ QUON cannot help with: a question that identifies someone by context alone.
 
 ## What's in this repo
 
-| Path                     | What it is                                           | Stack                                                  |
-| ------------------------ | ---------------------------------------------------- | ------------------------------------------------------ |
-| `quon-scrubber-service/` | **Backend**: on-device PII detection and chat relay  | FastAPI, Presidio, spaCy, GLiNER                       |
-| `src/`                   | **Frontend**: the QUON web app                       | TanStack Start (React 19, SSR), Tailwind v4, shadcn/ui |
-| `deploy/`                | Docker Compose + Caddy deployment                    | shell scripts                                          |
-| `ARCHITECTURE.md`        | Deep-dive: data flows, detection pipeline, ZK design |                                                        |
+| Path                     | What it is                                                                                                             | Stack                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `quon-scrubber-service/` | **Backend**: on-device PII detection and chat relay                                                                    | FastAPI, Presidio, spaCy, GLiNER                       |
+| `src/`                   | **Frontend**: the QUON web app                                                                                         | TanStack Start (React 19, SSR), Tailwind v4, shadcn/ui |
+| `extension/`             | **Browser extension**: redaction on claude.ai and chatgpt.com, against your own server ([README](extension/README.md)) | Manifest V3, React                                     |
+| `deploy/`                | Docker Compose + Caddy deployment                                                                                      | shell scripts                                          |
+| `ARCHITECTURE.md`        | Deep-dive: data flows, detection pipeline, ZK design                                                                   |                                                        |
 
 The two components run independently and talk over HTTP. The frontend is useless
 for privacy without the backend: if the scrubber is unreachable, the app **fails
@@ -112,7 +113,7 @@ environment reference) is in [docs/self-hosting.md](./docs/self-hosting.md).
 
 ## Development
 
-Node 20+ and Python 3.11+.
+Node 22.13+ and Python 3.11+.
 
 ```bash
 # backend on :8000; the dev .env turns cookie security off, prod refuses to boot without it

@@ -443,7 +443,11 @@ means a guard that cannot decide keeps the detection:
 
 - **Per-claim guards:** a PERSON needs grammar evidence (a `PROPN` or an
   out-of-vocabulary token; it dies on a pronoun, a determiner, or a determiner
-  child). An ADDRESS needs a digit, a street morpheme, or a `PROPN`.
+  child). An ADDRESS needs a digit, a street morpheme, or a `PROPN`. In text
+  typed without capitals the tagger reads a name as common nouns, so there the
+  determiner child does not drop two or more lowercase words that GLiNER
+  scores at 0.90 or above ("ein gewisser wolf sommer"); a span that opens with
+  an adjective ("neuen chef") is still dropped.
 - **Street names among places:** GLiNER labels a street without a house number
   ("wohnt am Rehbergplatz") as _place_, a label that is never emitted. A
   _place_ span with a street ending gets a second query, "street name" against
@@ -453,15 +457,53 @@ means a guard that cannot decide keeps the detection:
 - **The street of an address:** when "Rehbergplatz 4" is detected, a bare
   "Rehbergplatz" elsewhere in the same text is redacted too. No model is
   involved; the street is known from the full address.
+- **Postcode and town among places:** a _place_ span that is five digits and a
+  town ("50667 köln") becomes an ADDRESS. The regex net reads that pair by the
+  town's capital letter, which a message typed in lowercase does not have. No
+  second query is needed: the model says it is a place, the digits say which
+  kind.
 - **Contrast veto:** each PERSON is re-scored against company / software /
   product / job-title labels and dropped if one of those wins.
 - **Structural type validators:** a value must be _possible_ for its type.
   EMAIL needs an `@`, IBAN its shape, ROUTING ≥8 digits (a port number is not a
   routing number).
+- **Noun-phrase gate:** a PERSON claim of any detector that is a subject
+  pronoun ("he", "wir") is dropped unless a title stands in front of it
+  ("Dr. He"). A claim that opens with a determiner ("the applicant") or stands
+  behind its own article ("der AT-Mitarbeiter", "the Registrar") is dropped
+  unless something says it is a name: a title or a "Name:" label in front of
+  it anywhere in the text, a longer name around it, spaCy's own PERSON label,
+  a word the vocabulary lacks, in German a `PROPN` tag ("der Max"), in English
+  a plural proper noun ("the Smiths"). The article must belong to the claim by
+  the parse, so "the Mellor case" keeps "Mellor". No model is asked.
 - **V1 cross-check:** every surviving PERSON gets one more GLiNER query over
   ±120 characters of context; a real score below 0.05 drops it, and no verdict
   keeps it. A dropped claim that is a street name by the query above becomes an
   ADDRESS instead: cleared of being a person must not mean left readable.
+- **Person boundary:** a PERSON claim that ends inside the entity beside it
+  ("Elif Yıldırım von der Brenner", where the text goes on "Brenner
+  Fördertechnik GmbH") is dropped when GLiNER scored that entity as something
+  other than a person and the name itself is redacted through a claim of its
+  own. The person is one entity, and the company stays readable as a whole.
+  The entity has to reach past the claim: a place inside a name ("Tim von
+  Essen") changes nothing.
+
+The regex net ends a match where the entity ends: the sentence's full stop,
+or the first word of the next sentence in lowercase text, is not part of an
+e-mail address, a labelled identifier or an internal URL. An e-mail match is
+only cut when that is certain: the address before the spaced dot is complete
+and written without spaces, and a single word follows. A scanned address with
+spaces around its dots is kept whole.
+
+The net takes time in proportion to the text. A pattern that can start
+anywhere inside a run of its own characters ("a.a.a." for a host name, digits
+for an amount) would read the run to its end from every start, the square of
+its length. Those patterns carry a second alternative that passes over a long
+run once it is known that nothing in it can match, and Presidio's e-mail
+pattern is wrapped the same way. The net runs in a worker thread, like the two
+model stages. The thread keeps the server answering during the Python parts
+(the phone recogniser); a single regex search holds the interpreter until it
+returns, so the bound on each pattern is what protects the event loop.
 
 There is **no LLM in this path.** The cloud PII-extraction tier was removed on
 2026-08-23; `fallback_mode: true` now means the _NER layer_ did not run

@@ -178,6 +178,242 @@
           2
         ]
       ]
+    },
+    {
+      "name": "email glued to the digits behind it",
+      "text": "E-Mail: max.muster@example.org01701234567",
+      "value": "max.muster@example.org",
+      "spans": [
+        [
+          8,
+          30
+        ]
+      ]
+    },
+    {
+      "name": "digits glued behind an email",
+      "text": "E-Mail: max.muster@example.org01701234567",
+      "value": "01701234567",
+      "spans": [
+        [
+          30,
+          41
+        ]
+      ]
+    },
+    {
+      "name": "digits glued behind a word that is no address",
+      "text": "Bestellung ABC01701234567 offen",
+      "value": "01701234567",
+      "spans": []
+    },
+    {
+      "name": "digits glued behind a domain without an @",
+      "text": "siehe example.org0170 dort",
+      "value": "0170",
+      "spans": []
+    },
+    {
+      "name": "email followed by a letter",
+      "text": "Schreib an max@example.organic bitte",
+      "value": "max@example.org",
+      "spans": []
+    },
+    {
+      "name": "email followed by an underscore",
+      "text": "max@example.org_1 ist alt",
+      "value": "max@example.org",
+      "spans": []
+    },
+    {
+      "name": "occurrence inside a rejected one",
+      "text": "xa-a-a",
+      "value": "a-a",
+      "spans": [
+        [
+          3,
+          6
+        ]
+      ]
+    },
+    {
+      "name": "digit value inside a rejected one",
+      "text": "a1 1 1",
+      "value": "1 1",
+      "spans": [
+        [
+          3,
+          6
+        ]
+      ]
+    },
+    {
+      "name": "email spaced by a scanner, glued to digits",
+      "text": "max.muster@example. org01701234567",
+      "value": "max.muster@example. org",
+      "spans": [
+        [
+          0,
+          23
+        ]
+      ]
+    },
+    {
+      "name": "digits glued behind a spaced email",
+      "text": "max.muster@example. org01701234567",
+      "value": "01701234567",
+      "spans": [
+        [
+          23,
+          34
+        ]
+      ]
+    },
+    {
+      "name": "digits glued behind a capitalised word after a spaced dot",
+      "text": "Schreib an a@b. Termin2024",
+      "value": "2024",
+      "spans": []
+    },
+    {
+      "name": "astral value rejected, no endless search",
+      "text": "🎂 Annas",
+      "value": "🎂 Anna",
+      "spans": []
+    },
+    {
+      "name": "email glued to a capitalised word",
+      "text": "E-Mail: max.muster@example.orgTel.: 0170 1234567",
+      "value": "max.muster@example.org",
+      "spans": [
+        [
+          8,
+          30
+        ]
+      ]
+    },
+    {
+      "name": "capitalised value glued behind an email",
+      "text": "max@example.orgDE89370400440532013000",
+      "value": "DE89370400440532013000",
+      "spans": [
+        [
+          15,
+          37
+        ]
+      ]
+    },
+    {
+      "name": "capitalised text glued behind an email, value in lowercase",
+      "text": "info@talbach.deTelefon 0911",
+      "value": "telefon",
+      "spans": [
+        [
+          15,
+          22
+        ]
+      ]
+    },
+    {
+      "name": "all-caps email glued to digits",
+      "text": "MAX.MUSTER@EXAMPLE.ORG01701234567",
+      "value": "max.muster@example.org",
+      "spans": [
+        [
+          0,
+          22
+        ]
+      ]
+    },
+    {
+      "name": "digits glued behind an all-caps email",
+      "text": "MAX.MUSTER@EXAMPLE.ORG01701234567",
+      "value": "01701234567",
+      "spans": [
+        [
+          22,
+          33
+        ]
+      ]
+    },
+    {
+      "name": "all-caps email followed by a capitalised word",
+      "text": "x@example.ORGTel",
+      "value": "x@example.org",
+      "spans": [
+        [
+          0,
+          13
+        ]
+      ]
+    },
+    {
+      "name": "capitalised word glued behind an all-caps email",
+      "text": "max@EXAMPLE.ORGAnna",
+      "value": "Anna",
+      "spans": [
+        [
+          15,
+          19
+        ]
+      ]
+    },
+    {
+      "name": "capitalised value glued behind a word that is no address",
+      "text": "SusiAnna kam",
+      "value": "Anna",
+      "spans": []
+    },
+    {
+      "name": "lowercase value glued behind an email",
+      "text": "max@example.organna",
+      "value": "anna",
+      "spans": []
+    },
+    {
+      "name": "all-caps email glued to an all-caps word",
+      "text": "x@example.ORGTEL",
+      "value": "x@example.org",
+      "spans": []
+    },
+    {
+      "name": "umlaut capital glued behind an email",
+      "text": "info@talbach.deÖzdemir & Partner",
+      "value": "Özdemir",
+      "spans": [
+        [
+          15,
+          22
+        ]
+      ]
+    },
+    {
+      "name": "email glued to an umlaut capital",
+      "text": "info@talbach.deÖzdemir & Partner",
+      "value": "info@talbach.de",
+      "spans": [
+        [
+          0,
+          15
+        ]
+      ]
+    },
+    {
+      "name": "street glued behind a capitalised domain",
+      "text": "Info@Talbach.deAm Dünenwald 60",
+      "value": "Am Dünenwald 60",
+      "spans": [
+        [
+          15,
+          30
+        ]
+      ]
+    },
+    {
+      "name": "periodic value inside a run",
+      "text": "aaaaaaaa",
+      "value": "aaaa",
+      "spans": []
     }
   ]
 }

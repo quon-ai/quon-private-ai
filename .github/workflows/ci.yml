@@ -53,6 +53,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The torch every job installs. transformers decorates a DeBERTa helper with
+  # `torch.jit.script` at import time and torch 2.16 removed that function, so
+  # on 2.16 GLiNER cannot be imported and the backend does not start. A job
+  # that builds its environment from nothing picks up the newest torch, which
+  # is how the E2E job went red on a commit that had changed no dependency.
+  # Lift the cap when requirements.txt carries a transformers that imports
+  # under torch 2.16. The Dockerfile installs torch without a cap of its own.
+  TORCH_SPEC: "torch<2.16"
+
 jobs:
   frontend:
     name: Frontend (typecheck · lint · test · build)
@@ -64,7 +74,7 @@ jobs:
       # `if (cache && ...)`. One expression instead of two duplicated step blocks.
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: ${{ !vars.CI_RUNNER && 'npm' || '' }}
       - run: npm ci
       - run: npm run typecheck
@@ -141,7 +151,7 @@ jobs:
       # requirements-dev.txt pulls in requirements.txt (incl. the pinned spaCy
       # model wheels), so the NER tests run for real rather than skipping.
       # CPU torch first - see the E2E job's venv step for why (CUDA wheel, no GPU).
-      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: pip install --index-url https://download.pytorch.org/whl/cpu "$TORCH_SPEC"
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q -n auto --dist loadfile
       # Detection ratchet: enforce the recall/precision floors that the plain
@@ -186,7 +196,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: ${{ !vars.CI_RUNNER && 'npm' || '' }}
       - run: npm ci
       - uses: actions/setup-python@v7
@@ -228,7 +238,7 @@ jobs:
           # runner: the suite finishes, then the runner itself dies writing its
           # own log ("No space left on device"). With torch already satisfied,
           # requirements.txt leaves it alone.
-          ./.venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch
+          ./.venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu "$TORCH_SPEC"
           ./.venv/bin/pip install -r requirements-dev.txt
 
       # ~400 MB of browsers. Keyed on the lockfile so a Playwright bump
@@ -324,6 +334,45 @@ jobs:
   #   gh variable set RUST_CI --body 1   # from any checkout
   # The embed-parity test stays out of this lane on purpose (needs the model
   # files; it is a release check, not a per-push one - see src-tauri/tests/).
+  # --- browser extension -------------------------------------------------------
+  # Its own job, on every push: the suite is a Chromium with the built extension
+  # against local copies of both chat sites and a mock server, about three
+  # minutes, and nothing else runs it.
+  extension:
+    name: Extension (typecheck · test · build · e2e)
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: ${{ !vars.CI_RUNNER && 'npm' || '' }}
+          cache-dependency-path: |
+            package-lock.json
+            extension/package-lock.json
+      # The extension bundles the app's redaction code from ../src, so the
+      # repository root needs its packages too.
+      - run: npm ci
+      - run: npm ci
+        working-directory: extension
+      - run: npm run typecheck
+        working-directory: extension
+      - run: npm test
+        working-directory: extension
+      - run: npm run build
+        working-directory: extension
+      - name: Install Chromium (hosted - installs OS deps)
+        if: ${{ !vars.CI_RUNNER }}
+        working-directory: extension
+        run: npx playwright install --with-deps chromium
+      - name: Install Chromium (self-hosted - OS deps preinstalled)
+        if: ${{ vars.CI_RUNNER }}
+        working-directory: extension
+        run: npx playwright install chromium
+      - run: npm run e2e
+        working-directory: extension
+
   native:
     name: Native (cargo test · clippy)
     if: vars.RUST_CI == '1'
@@ -402,7 +451,7 @@ jobs:
   # longer say "cancelled" and mean "dead for two days".
   gate:
     name: Gate (timings · budgets)
-    needs: [frontend, backend, e2e, native]
+    needs: [frontend, backend, e2e, extension, native]
     if: always()
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -413,7 +462,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
       - name: Timings + budget ratchet
         env:
           GH_TOKEN: ${{ github.token }}

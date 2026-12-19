@@ -104,6 +104,8 @@ import { paperlessConnector } from "@/lib/connectors/paperless";
 import { RemoteDocPicker } from "./RemoteDocPicker";
 import { getExplicitNewChatTs } from "@/lib/chatNav";
 import { withNeverRedacted } from "@/lib/documents/detectionPreview";
+import { highlightSegments } from "@/lib/messageHighlight";
+import { withOccurrences } from "@/lib/placeholderSources";
 import {
   getQuonState,
   createChatSessionId,
@@ -905,6 +907,7 @@ export function ScreenChat() {
     return entities.map((e) => ({
       placeholder: e.placeholder,
       value: e.value,
+      spellings: e.spellings,
       type: e.type,
       confidence: e.confidence,
       active: true,
@@ -921,6 +924,7 @@ export function ScreenChat() {
       .map((i) => ({
         type: i.type,
         value: i.value,
+        spellings: i.spellings,
         placeholder: i.placeholder,
         confidence: i.confidence ?? 1,
       }));
@@ -1984,6 +1988,7 @@ export function ScreenChat() {
       .map((i) => ({
         type: i.isManual ? "MANUAL" : i.type,
         value: i.value,
+        spellings: i.spellings,
         placeholder: i.placeholder,
         confidence: i.confidence ?? 1,
       }));
@@ -2335,14 +2340,11 @@ export function ScreenChat() {
     }
 
     const reindexed = reindex(result.scrubbed, result.entities);
-    const items: ReviewItem[] = reindexed.entities.map((e) => ({
-      placeholder: e.placeholder,
-      value: e.value,
-      type: e.type,
-      confidence: e.confidence,
-      active: true,
-      isManual: false,
-    }));
+    const items = withOccurrences(
+      entitiesToItems(reindexed.entities),
+      original,
+      reindexed.scrubbed,
+    );
 
     if (reviewBeforeSend) {
       // Pause: let the user review before anything leaves the device.
@@ -2357,7 +2359,15 @@ export function ScreenChat() {
         skipReason: result.metadata.skip_reason,
         lowCaseSignal: result.metadata.low_case_signal,
         rag: rag
-          ? { base: rag.context, sources: rag.sources, items: entitiesToItems(rag.entities) }
+          ? {
+              base: rag.context,
+              sources: rag.sources,
+              items: withOccurrences(
+                entitiesToItems(rag.entities),
+                ragPrep?.combined ?? "",
+                rag.context,
+              ),
+            }
           : undefined,
         contextEmpty: willRetrieve && !rag,
         instruction,
@@ -2367,7 +2377,11 @@ export function ScreenChat() {
               base: attach.text,
               truncated: attach.truncated,
               combined: attach.combined,
-              items: entitiesToItems(attach.entities),
+              items: withOccurrences(
+                entitiesToItems(attach.entities),
+                attachment?.text ?? "",
+                attach.text,
+              ),
               docIds: attachment?.docIds,
             }
           : undefined,
@@ -3411,48 +3425,6 @@ function ProtectionLine({
   return null; // filter active and scrubber healthy - the toggle pill is enough
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-type HighlightSegment = string | { match: string; type: string };
-
-/**
- * Split `text` into plain strings and highlighted PII segments. In the original
- * view the detected values are matched; in the anonymized view their placeholders
- * are. Longer needles are tried first so a full name wins over its first name.
- */
-function highlightSegments(
-  text: string,
-  entities: Entity[],
-  showOriginal: boolean,
-): HighlightSegment[] {
-  const seen = new Set<string>();
-  const needles: { needle: string; type: string }[] = [];
-  for (const e of entities) {
-    const needle = showOriginal ? e.value : e.placeholder;
-    if (!needle || seen.has(needle)) continue;
-    seen.add(needle);
-    needles.push({ needle, type: e.type });
-  }
-  if (needles.length === 0) return [text];
-  needles.sort((a, b) => b.needle.length - a.needle.length);
-  const typeByNeedle = new Map(needles.map((n) => [n.needle, n.type]));
-  const re = new RegExp(`(${needles.map((n) => escapeRegExp(n.needle)).join("|")})`, "g");
-
-  const out: HighlightSegment[] = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    out.push({ match: m[0], type: typeByNeedle.get(m[0]) ?? "" });
-    last = m.index + m[0].length;
-    if (m[0].length === 0) re.lastIndex++;
-  }
-  if (last < text.length) out.push(text.slice(last));
-  return out;
-}
-
 /** Renders message text with detected PII marked (works on the indigo bubble). */
 function HighlightedText({
   text,
@@ -3623,8 +3595,8 @@ const UserBubble = memo(function UserBubble({
               : undefined
           }
           resendDisabled={resendDisabled}
-          onNeverRedact={(value: string) =>
-            quon.setNeverRedact(withNeverRedacted(getQuonState().neverRedact, value))
+          onNeverRedact={(values: string[]) =>
+            quon.setNeverRedact(values.reduce(withNeverRedacted, getQuonState().neverRedact))
           }
         />
       )}

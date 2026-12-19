@@ -107,11 +107,11 @@ def _section_floors(by_type: dict[str, dict[str, int]]) -> tuple[str, list[str]]
 @pytest.fixture(autouse=True)
 def _bypass_auth():
     """/scrub requires an active session; this suite tests detection, not auth."""
-    app.dependency_overrides[_auth.current_active_user] = lambda: _auth.User(
+    app.dependency_overrides[_auth.scrub_caller] = lambda: _auth.User(
         id="test-user", email="test@quon.local", status="active", session_id="test"
     )
     yield
-    app.dependency_overrides.pop(_auth.current_active_user, None)
+    app.dependency_overrides.pop(_auth.scrub_caller, None)
 
 
 def _section_per_slice(rows: list[dict]) -> str:

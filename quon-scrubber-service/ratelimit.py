@@ -61,6 +61,8 @@ _RULES: list[tuple[str, int, int]] = [
     ("/feedback", 10, 3600),
     # Agents CRUD + results polling (on app-open) - user-scoped, low frequency.
     ("/agents", 120, 60),
+    # Connect-token management: opened from Settings, a few calls per visit.
+    ("/auth/tokens", 120, 3600),
 ]
 
 
@@ -80,6 +82,12 @@ class _FixedWindow:
                 for k in [k for k, (s, _) in list(self._hits.items()) if now - s >= window]:
                     self._hits.pop(k, None)
             return count <= limit
+
+    def retry_after(self, key: str, window: int, now: float) -> int:
+        """Whole seconds until the window for ``key`` resets (at least 1)."""
+        with self._lock:
+            start, _ = self._hits.get(key, (now, 0))
+        return max(1, int(start + window - now + 0.999))
 
 
 _limiter = _FixedWindow()
@@ -152,10 +160,41 @@ class Slots:
 demo_slots = Slots()
 
 
+class KeyedSlots:
+    """One holder per key at once; a second caller for the same key is refused."""
+
+    def __init__(self) -> None:
+        self._held: set[str] = set()
+        self._lock = threading.Lock()
+
+    def try_acquire(self, key: str) -> bool:
+        with self._lock:
+            if key in self._held:
+                return False
+            self._held.add(key)
+            return True
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            self._held.discard(key)
+
+
+# Connect tokens: a per-token request window and one /scrub in flight per token.
+token_window = _FixedWindow()
+token_slots = KeyedSlots()
+
+
 # (path-prefix, max body bytes) for endpoints with no account behind them.
 _BODY_LIMITS: list[tuple[str, int]] = [
     ("/demo/scrub", 64 * 1024),
 ]
+
+
+def _body_limit_for(path: str) -> int | None:
+    # /scrub is read at request time so SCRUB_MAX_BODY_BYTES (and tests) can move it.
+    if path == "/scrub":
+        return settings.scrub_max_body_bytes
+    return next((n for prefix, n in _BODY_LIMITS if path.startswith(prefix)), None)
 
 
 class BodyLimitMiddleware:
@@ -171,8 +210,7 @@ class BodyLimitMiddleware:
     async def __call__(self, scope, receive, send) -> None:
         limit = None
         if scope["type"] == "http":
-            path = scope["path"]
-            limit = next((n for prefix, n in _BODY_LIMITS if path.startswith(prefix)), None)
+            limit = _body_limit_for(scope["path"])
         if limit is None:
             await self.app(scope, receive, send)
             return

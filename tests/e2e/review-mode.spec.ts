@@ -109,6 +109,44 @@ test("Review mode shows detected PII for approval, then sends only placeholders"
   expect(outgoing).not.toContain("chef@example.com");
 });
 
+// One placeholder stands for every spelling of a number. Un-redacting it must
+// send what the user wrote at each place, not the one spelling the report names.
+test("Review mode un-redacts a number in the spelling of each place", async ({ page }) => {
+  let outgoing = "";
+  await page.route("**/chat/stream", async (route) => {
+    outgoing = route.request().postData() ?? "";
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body:
+        `data: ${JSON.stringify({ delta: "Notiert." })}\n\n` +
+        `data: ${JSON.stringify({ done: true })}\n\n`,
+    });
+  });
+
+  await login(page, reviewCreds());
+  await page.goto("/chat");
+  await ensureReviewMode(page);
+
+  const digits = String(Date.now()).slice(-7);
+  const spaced = `0171 ${digits}`;
+  const compact = `0171${digits}`;
+  await page
+    .getByPlaceholder("Ask anything, keep your data personal")
+    .fill(`Ruf mich unter ${spaced} an, abends unter ${compact}.`);
+  await clickSend(page);
+  await expect(page.getByText(/Review before sending/)).toBeVisible({ timeout: 30_000 });
+
+  // The number's only row: send it real, then approve.
+  await page.getByRole("button", { name: "Redacted" }).click();
+  await expect(page.getByRole("button", { name: "Sending real" })).toBeVisible();
+  await page.getByRole("button", { name: /Send to/ }).click();
+  await expect(page.getByText("Notiert.")).toBeVisible({ timeout: 30_000 });
+
+  expect(outgoing).toContain(`unter ${spaced} an, abends unter ${compact}.`);
+  expect(outgoing).not.toContain("[PHONE_1]");
+});
+
 // Review must cover documents too, not just the typed message: an attached file's
 // detected PII is shown for approval and stays redacted by default - only the
 // placeholder leaves the device.

@@ -193,6 +193,8 @@ async def set_status(
     """Suspend (block login + API, keep all data) or re-activate an account."""
     if body.status not in ("active", "suspended"):
         raise HTTPException(status_code=422, detail="status must be active|suspended")
+    import auth  # late import, as in require_admin_actor
+
     if actor == user_id:
         raise HTTPException(status_code=409, detail="you cannot suspend yourself")
     with db.get_conn() as c:
@@ -202,9 +204,11 @@ async def set_status(
                 status_code=409, detail="pending accounts activate via email verification"
             )
         c.execute("UPDATE users SET status=? WHERE id=?", (body.status, user_id))
-        if body.status == "suspended":
-            # Kill live sessions so the block is immediate, not next-request.
+        if body.status != "active":
+            # Kill live sessions and connect tokens so the block is immediate,
+            # and a later re-activation does not bring the tokens back.
             c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            auth.revoke_api_tokens(c, user_id)
     _audit(actor, f"user.{body.status}", user_id, row["email"])
     return {"ok": True, "user_id": user_id, "status": body.status}
 

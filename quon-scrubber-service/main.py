@@ -286,13 +286,20 @@ async def root() -> dict[str, str]:
 
 @app.post("/scrub", response_model=ScrubResponse)
 async def scrub_endpoint(
-    request: ScrubRequest, user: auth.User = Depends(auth.current_active_user)
+    request: ScrubRequest, user: auth.User = Depends(auth.scrub_caller)
 ) -> ScrubResponse:
     """Pseudonymize raw text and return the scrubbed text plus an entity report.
 
-    Requires an active account. Detection runs in-process (NER, GLiNER when
-    enabled, the regex safety net, the guard chain); nothing leaves the server.
+    Requires an active account, by session or by connect token (the only route
+    a token opens). Detection runs in-process (NER, GLiNER when enabled, the
+    regex safety net, the guard chain); nothing leaves the server. A text over
+    max_text_length is refused with 413 rather than scrubbed in part.
     """
+    if len(request.text) > settings.max_text_length:
+        raise HTTPException(
+            status_code=413,
+            detail=f"texts are limited to {settings.max_text_length} characters",
+        )
     return await scrubber.scrub(request.text, request.options)
 
 
@@ -401,6 +408,7 @@ async def health_endpoint() -> HealthResponse:
         demo_scrub_max_chars=settings.demo_scrub_max_chars,
         demo_contact_url=settings.demo_contact_url,
         demo_contact_email=settings.demo_contact_email,
+        api_tokens_enabled=settings.api_tokens_enabled,
     )
 
 

@@ -55,6 +55,10 @@ class Entity(BaseModel):
     value: str
     placeholder: str
     confidence: float
+    # The other spellings placed under this placeholder ("01712468013" beside
+    # "0171 2468013"), so the client can mark every place that was redacted.
+    # Re-hydration uses `value`.
+    spellings: list[str] = Field(default_factory=list)
 
 
 class ScrubMetadata(BaseModel):
@@ -66,6 +70,9 @@ class ScrubMetadata(BaseModel):
     language_detected: str
     # True when the spaCy/Presidio NER engine ran (names detectable).
     ner_used: bool = False
+    # True when the GLiNER name model ran over the whole text. False when it is
+    # switched off, not loaded, or failed on this request.
+    gliner_used: bool = False
     # Machine-readable reason the LLM enrichment was skipped, when it was:
     # disabled | unconfigured | timeout | unreachable | auth | rate_limit |
     # budget | provider_error | parse. None when enrichment ran.
@@ -122,6 +129,9 @@ class HealthResponse(BaseModel):
     demo_scrub_max_chars: int = 0
     demo_contact_url: str = ""
     demo_contact_email: str = ""
+    # True when API_TOKENS_ENABLED: /auth/tokens exists and POST /scrub accepts
+    # a connect token. The app shows its extension card only then.
+    api_tokens_enabled: bool = False
 
 
 class EntityTypeInfo(BaseModel):

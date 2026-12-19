@@ -17,6 +17,7 @@ import { entityStyle } from "@/lib/quonEntityStyles";
 import { enrichmentSkipReason } from "@/lib/quonApi";
 import type { DurableRedactMatch, ManualRedactError } from "@/lib/manualRedact";
 import { AlwaysRedactButton } from "./AlwaysRedactButton";
+import { buildSentText, type ReviewItem } from "@/lib/redaction-core/sentText";
 
 /** What `ReviewPanel` needs about a staged attachment (already scrubbed). */
 export interface ReviewAttachment {
@@ -30,34 +31,9 @@ export interface ReviewAttachment {
   docIds?: string[];
 }
 
-export interface ReviewItem {
-  placeholder: string;
-  value: string;
-  type: string;
-  confidence?: number;
-  /** true = keep redacted (placeholder); false = send the real value */
-  active: boolean;
-  /** true = added manually by the user (select-to-redact) */
-  isManual?: boolean;
-}
+export { buildSentText, type ReviewItem };
 
 const PLACEHOLDER_RE = /\[[A-Z]+_\d+\]/g;
-
-/**
- * The exact text that will be sent: detected placeholders are kept unless the
- * user un-redacted them; manual selections are replaced by their placeholder.
- */
-export function buildSentText(base: string, items: ReviewItem[]): string {
-  let text = base;
-  for (const it of items) {
-    if (it.isManual) {
-      if (it.active) text = text.split(it.value).join(it.placeholder);
-    } else if (!it.active) {
-      text = text.split(it.placeholder).join(it.value);
-    }
-  }
-  return text;
-}
 
 /** One reviewable hit: label + value, and a toggle between "Redacted" / "Sending real". */
 function ItemRow({

@@ -223,6 +223,21 @@ POSSESSIVE_PRONOUNS = frozenset(
     }
 )
 
+# --- Subject pronouns (de + en) -------------------------------------------------
+# A zero-shot detector labels "he", "she", "we" and "I" as people, and the tagger
+# cannot be relied on to object: in an English passage inside a German text the
+# German model reads "we" as X and "You" as PROPN. The class is closed, so the
+# whole value is compared against it. Subject forms only: the oblique ones
+# ("Mir", "Dir", "Ihm") collide with real names and were not seen as claims.
+# "He", "She" and "You" are surnames too; ner.noun_phrase_reason keeps one that
+# follows a title.
+PERSONAL_PRONOUNS = frozenset(
+    {
+        "ich", "du", "er", "sie", "es", "wir", "ihr",
+        "i", "you", "he", "she", "it", "we", "they",
+    }
+)
+
 KINSHIP_TERMS = frozenset(
     {
         "mutter", "vater", "bruder", "schwester",

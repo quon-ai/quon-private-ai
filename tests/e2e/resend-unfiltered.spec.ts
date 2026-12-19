@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 import { clickSend, login, openChat, sharedCreds } from "./helpers/account";
 
@@ -12,6 +12,23 @@ import { clickSend, login, openChat, sharedCreds } from "./helpers/account";
 // text on the wire for the SECOND relay call, and the resent bubble is labeled
 // distinctly ("Sent without filter") - never mistaken for "0 redacted" or the
 // existing "Sent unprotected" (protection-level-None) chip.
+
+/** Open the dashboard's protection card and read its trust line.
+ *
+ * The dashboard is server-rendered. A click before hydration gives the button
+ * focus and nothing else, because the handler is not attached yet, and the
+ * card never opens. Click until aria-expanded says it did. */
+async function readTrustLine(page: Page): Promise<string | null> {
+  const change = page.getByRole("button", { name: "Change" });
+  await expect(async () => {
+    if ((await change.getAttribute("aria-expanded")) !== "true") {
+      await change.click();
+      await page.waitForTimeout(250);
+    }
+    expect(await change.getAttribute("aria-expanded")).toBe("true");
+  }).toPass({ timeout: 20_000 });
+  return page.getByText(/personal items? kept private so far\./).textContent();
+}
 
 test("resend without filter sends the clear original text and labels the bubble distinctly", async ({
   page,
@@ -60,10 +77,7 @@ test("resend without filter sends the clear original text and labels the bubble 
   // unfiltered send). The shared e2e account accumulates this across the whole
   // suite, so we compare before/after rather than an absolute value.
   await page.goto("/dashboard");
-  await page.getByRole("button", { name: "Change" }).click();
-  const trustLineBefore = await page
-    .getByText(/personal items? kept private so far\./)
-    .textContent();
+  const trustLineBefore = await readTrustLine(page);
   expect(trustLineBefore).toBeTruthy();
 
   await page.goto(chatUrl);
@@ -110,10 +124,7 @@ test("resend without filter sends the clear original text and labels the bubble 
 
   // 5) The trust counter must not have grown from the unfiltered resend.
   await page.goto("/dashboard");
-  await page.getByRole("button", { name: "Change" }).click();
-  const trustLineAfter = await page
-    .getByText(/personal items? kept private so far\./)
-    .textContent();
+  const trustLineAfter = await readTrustLine(page);
   expect(trustLineAfter).toBe(trustLineBefore);
 });
 

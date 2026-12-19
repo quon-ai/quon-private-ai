@@ -50,6 +50,16 @@ else
   API_PORT=$BASE; WEB_PORT=$(( BASE + 1 )); DEV_PORT=$(( BASE + 2 ))
 fi
 
+# The browser extension's suite: fixture site, mock backend, real backend, probe
+# backend. Same rule: the primary checkout keeps the numbers its docs name.
+if (( SLOT == 0 )); then
+  EXT_SITE_PORT=8611; EXT_BACKEND_PORT=8612; EXT_REAL_PORT=8613; EXT_PROBE_PORT=8615
+else
+  EXT_BASE=$(( 8700 + SLOT * 4 ))      # 8704 ... 8859
+  EXT_SITE_PORT=$EXT_BASE; EXT_BACKEND_PORT=$(( EXT_BASE + 1 ))
+  EXT_REAL_PORT=$(( EXT_BASE + 2 )); EXT_PROBE_PORT=$(( EXT_BASE + 3 ))
+fi
+
 # A DIRECTORY, not loose files: playwright's cleanup can then wipe its own
 # scratch space without any chance of naming another run's database.
 TMP_DIR="${TMPDIR:-/tmp}"
@@ -64,6 +74,10 @@ emit() {
   echo "QUON_E2E_TMP=$TMP_DIR"
   echo "QUON_E2E_DB=$TMP_DIR/quon_e2e.db"
   echo "QUON_E2E_BACKEND_LOG=$TMP_DIR/backend.log"
+  echo "QUON_EXT_SITE_PORT=$EXT_SITE_PORT"
+  echo "QUON_EXT_BACKEND_PORT=$EXT_BACKEND_PORT"
+  echo "QUON_EXT_REAL_PORT=$EXT_REAL_PORT"
+  echo "QUON_EXT_PROBE_PORT=$EXT_PROBE_PORT"
 }
 
 case "${1:-}" in

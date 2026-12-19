@@ -51,6 +51,14 @@ else
   fi
 fi
 
+# The browser extension is a package of its own. Typecheck, unit tests and
+# build only: its browser suite, like the app's, runs in CI.
+if [[ -f extension/package.json ]]; then
+  echo "==> Extension: typecheck + unit tests + build"
+  [[ -d extension/node_modules ]] || (cd extension && npm ci --no-audit --no-fund --loglevel=error)
+  (cd extension && npm run -s typecheck && npm test --silent && npm run -s build)
+fi
+
 TREE_AFTER="$(git status --porcelain=v1 -uall 2>/dev/null || true)"
 if [[ "$TREE_BEFORE" != "$TREE_AFTER" ]]; then
   echo "!! The gate modified the working tree while running." >&2
@@ -72,5 +80,5 @@ fi
   echo "source=local-preflight"
 } > "$ROOT/.preflight-ok"
 
-echo "==> local checks passed (typecheck · lint · unit · build · backend · ratchet)"
+echo "==> local checks passed (typecheck · lint · unit · build · backend · ratchet · extension)"
 echo "    The E2E suite is not part of this gate; run it separately:  npm run e2e"

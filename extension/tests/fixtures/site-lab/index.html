@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture chat, lab</title>
+    <style>
+      body { font: 15px system-ui; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+      #messages { flex: 1; overflow: auto; padding: 16px; }
+      .msg { margin: 8px 0; white-space: pre-wrap; }
+      fieldset { border: 1px solid #ccc; border-radius: 12px; margin: 12px; padding: 8px; }
+      .wrap { min-height: 48px; }
+      .ProseMirror { outline: none; min-height: 24px; }
+      #thumbs { display: flex; gap: 6px; }
+      [data-testid="file-thumbnail"] { border: 1px solid #999; padding: 2px 6px; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <div id="messages"></div>
+    <div id="drop" style="padding: 4px 16px; color: #888">Dateien hier ablegen</div>
+    <fieldset>
+      <div id="thumbs"></div>
+      <div class="wrap">
+        <div class="ProseMirror" contenteditable="true" data-testid="chat-input" role="textbox"></div>
+      </div>
+      <input type="file" data-testid="file-upload" multiple hidden />
+      <button type="button" id="plus" aria-label="Datei anhängen">+</button>
+      <button type="button" data-testid="chat-input-send" aria-label="Send message">Senden</button>
+    </fieldset>
+    <button type="button" id="detached">Datei ohne Eingabefeld</button>
+    <button type="button" id="detached-event">Datei ohne Eingabefeld, per Ereignis</button>
+    <button type="button" id="detached-proto">Datei ohne Eingabefeld, über HTMLElement</button>
+    <button type="button" id="detached-dispatch">Datei ohne Eingabefeld, über EventTarget</button>
+    <button type="button" id="transient">Datei, Eingabefeld gleich wieder entfernt</button>
+    <span id="chip" draggable="true" style="margin: 0 16px">eintrag-7</span>
+    <div id="textdrop" style="padding: 4px 16px; color: #888">Text hier ablegen</div>
+    <script src="/app.js"></script>
+    <script src="/lab.js"></script>
+  </body>
+</html>

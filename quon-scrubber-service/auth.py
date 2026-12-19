@@ -25,7 +25,9 @@ import logging
 import re
 import secrets
 import sqlite3
+import time
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -35,6 +37,7 @@ import crypto_server as crypto
 import db
 import email_service
 import openrouter_provisioning
+import ratelimit
 from config import settings
 
 logger = logging.getLogger("quon.auth")
@@ -192,6 +195,12 @@ def sweep_expired() -> tuple[int, int]:
         tokens += c.execute(
             "DELETE FROM share_invites WHERE expires_at < ? OR used_at IS NOT NULL", (now,)
         ).rowcount
+        # Connect tokens: revoked ones are dead at once; expired ones stay listed
+        # for 30 days so Settings can still show why the extension stopped.
+        tokens += c.execute(
+            "DELETE FROM api_tokens WHERE revoked_at IS NOT NULL OR expires_at < ?",
+            (now - 30 * 86_400_000,),
+        ).rowcount
         # Refresh the query planner's statistics after bulk deletes (no-op when
         # there is nothing to do; recommended by SQLite for long-running apps).
         c.execute("PRAGMA optimize")
@@ -300,6 +309,181 @@ async def current_user_optional(request: Request) -> User | None:
     except HTTPException:
         return None
     return user if user.status == "active" else None
+
+
+# --- connect tokens -------------------------------------------------------
+# A connect token is a bearer credential that can call POST /scrub and nothing
+# else. The wire value is ``<id>.<secret>`` like a session cookie; the DB keeps
+# sha256(secret). Only scrub_caller reads the Authorization header: every other
+# dependency in this module resolves from the cookie alone, so a token is
+# useless on any other route.
+API_TOKEN_SCOPE = "scrub"
+_BEARER_RE = re.compile(r"^Bearer ([0-9a-f]{32})\.([A-Za-z0-9_-]{43})$")
+_TOKEN_TOUCH_MS = 300_000
+_BEARER_CHALLENGE = {"WWW-Authenticate": "Bearer"}
+
+
+def _token_unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status_code=401, detail=detail, headers=_BEARER_CHALLENGE)
+
+
+def _api_token_user(header: str, scope: str) -> tuple[User, str]:
+    """Resolve the owner of a connect token; raises 401 for anything but a
+    live token of an active account."""
+    if not settings.api_tokens_enabled:
+        raise _token_unauthorized("api tokens are disabled on this server")
+    match = _BEARER_RE.match(header)
+    if match is None:
+        raise _token_unauthorized("malformed authorization header")
+    token_id, secret = match.groups()
+    now = db.now_ms()
+    with db.get_conn() as c:
+        row = c.execute(
+            "SELECT t.token_hash, t.scope, t.expires_at, t.revoked_at, t.last_used_at,"
+            " u.id AS user_id, u.email, u.status, u.role"
+            " FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.id = ?",
+            (token_id,),
+        ).fetchone()
+        if row is None or not crypto.hash_matches(secret.encode(), row["token_hash"]):
+            raise _token_unauthorized("invalid token")
+        if row["revoked_at"] is not None:
+            raise _token_unauthorized("token revoked")
+        if row["expires_at"] <= now:
+            raise _token_unauthorized("token expired")
+        if row["status"] != "active":
+            raise _token_unauthorized("account not active")
+        if scope not in row["scope"].split():
+            raise HTTPException(status_code=403, detail="token scope does not cover this route")
+        if row["last_used_at"] is None or row["last_used_at"] < now - _TOKEN_TOUCH_MS:
+            c.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (now, token_id))
+    user = User(
+        id=row["user_id"], email=row["email"], status=row["status"],
+        session_id=f"token:{token_id}", role=row["role"],
+    )
+    return user, token_id
+
+
+async def scrub_caller(request: Request) -> AsyncIterator[User]:
+    """The caller of POST /scrub: a connect token or the session cookie.
+
+    Any Authorization header selects the token path and the cookie is ignored,
+    so a bad token never falls back to a session. Without the header this is
+    exactly :func:`current_active_user`. A token runs one request at a time
+    (429, Retry-After: 1) within api_token_scrub_per_minute.
+    """
+    header = request.headers.get("authorization")
+    if header is None:
+        yield await current_active_user(await current_user(request))
+        return
+    user, token_id = _api_token_user(header, API_TOKEN_SCOPE)
+    if not ratelimit.token_slots.try_acquire(token_id):
+        raise HTTPException(
+            status_code=429, detail="one request at a time per token",
+            headers={"Retry-After": "1"},
+        )
+    try:
+        now = time.time()
+        if not ratelimit.token_window.allow(token_id, settings.api_token_scrub_per_minute, 60, now):
+            raise HTTPException(
+                status_code=429, detail="too many requests for this token",
+                headers={"Retry-After": str(ratelimit.token_window.retry_after(token_id, 60, now))},
+            )
+        yield user
+    finally:
+        ratelimit.token_slots.release(token_id)
+
+
+def revoke_api_tokens(c: sqlite3.Connection, user_id: str) -> None:
+    """Revoke every live connect token of a user, on the caller's connection
+    so it lands in the same transaction as the credential change."""
+    c.execute(
+        "UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        (db.now_ms(), user_id),
+    )
+
+
+def _require_api_tokens() -> None:
+    # 404, so a client can tell "this server has no connect tokens" from an auth failure.
+    if not settings.api_tokens_enabled:
+        raise HTTPException(status_code=404, detail="api tokens are disabled on this server")
+
+
+class ApiTokenCreate(BaseModel):
+    label: str = Field(default="", max_length=64)
+
+
+class ApiTokenInfo(BaseModel):
+    id: str
+    label: str
+    created_at: int
+    expires_at: int
+    last_used_at: int | None = None
+
+
+class ApiTokenCreated(ApiTokenInfo):
+    token: str  # <id>.<secret>; returned by this response only
+
+
+@router.post(
+    "/tokens", response_model=ApiTokenCreated, status_code=201,
+    dependencies=[Depends(_require_api_tokens)],
+)
+async def create_api_token(
+    body: ApiTokenCreate, user: User = Depends(current_active_user)
+) -> ApiTokenCreated:
+    """Mint a scrub-only connect token. The secret is in this response and
+    nowhere else; the server keeps its hash."""
+    label = body.label.strip()
+    token_id = uuid.uuid4().hex
+    secret = secrets.token_urlsafe(32)
+    now = db.now_ms()
+    expires = now + settings.api_token_ttl_days * 86_400_000
+    with db.transaction() as c:
+        live = c.execute(
+            "SELECT COUNT(*) AS n FROM api_tokens"
+            " WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+            (user.id, now),
+        ).fetchone()["n"]
+        if live >= settings.api_token_max_per_user:
+            raise HTTPException(status_code=409, detail="too many connect tokens; revoke one first")
+        c.execute(
+            "INSERT INTO api_tokens(id, user_id, token_hash, scope, label, created_at, expires_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (token_id, user.id, crypto.sha256(secret.encode()), API_TOKEN_SCOPE, label, now, expires),
+        )
+    return ApiTokenCreated(
+        id=token_id, label=label, created_at=now, expires_at=expires,
+        token=f"{token_id}.{secret}",
+    )
+
+
+@router.get(
+    "/tokens", response_model=list[ApiTokenInfo], dependencies=[Depends(_require_api_tokens)]
+)
+async def list_api_tokens(user: User = Depends(current_active_user)) -> list[ApiTokenInfo]:
+    """The caller's unrevoked connect tokens, newest first, without secrets.
+    Expired tokens stay listed until revoked so the client can show them."""
+    with db.get_conn() as c:
+        rows = c.execute(
+            "SELECT id, label, created_at, expires_at, last_used_at FROM api_tokens"
+            " WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC",
+            (user.id,),
+        ).fetchall()
+    return [ApiTokenInfo(**dict(r)) for r in rows]
+
+
+@router.delete("/tokens/{token_id}", dependencies=[Depends(_require_api_tokens)])
+async def revoke_api_token(token_id: str, user: User = Depends(current_active_user)) -> dict:
+    """Revoke one of the caller's tokens; 404 for unknown, foreign or already revoked."""
+    with db.get_conn() as c:
+        updated = c.execute(
+            "UPDATE api_tokens SET revoked_at = ?"
+            " WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            (db.now_ms(), token_id, user.id),
+        ).rowcount
+    if not updated:
+        raise HTTPException(status_code=404, detail="unknown token")
+    return {"ok": True}
 
 
 # --- endpoints ------------------------------------------------------------
@@ -900,6 +1084,7 @@ async def reset_password(body: ResetPasswordRequest) -> MeResponse:
             (kdf_salt, json.dumps(body.kdf_params), wrap_pw, now, user_id),
         )
         c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        revoke_api_tokens(c, user_id)
         urow = c.execute("SELECT id, email, status, role FROM users WHERE id=?", (user_id,)).fetchone()
     return MeResponse(id=urow["id"], email=urow["email"], status=urow["status"], role=urow["role"])
 
@@ -1064,6 +1249,7 @@ async def change_password(
         )
         # Keep the caller's session; drop every other session for this user.
         c.execute("DELETE FROM sessions WHERE user_id=? AND id != ?", (user.id, user.session_id))
+        revoke_api_tokens(c, user.id)
     return MeResponse(id=user.id, email=user.email, status=user.status)
 
 

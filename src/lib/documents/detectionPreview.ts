@@ -14,6 +14,7 @@
  * trusting it.
  */
 
+import { entitySpellings, type Entity } from "@/lib/quonApi";
 import { getQuonState } from "@/lib/quonStore";
 import { scrubLarge } from "@/lib/scrubChunked";
 
@@ -22,6 +23,9 @@ import { joinPdfItems, pageNeedsOcr } from "./pageText";
 export interface DetectionHit {
   value: string;
   type: string;
+  /** Every spelling of the entity this hit is one of, itself included
+   *  ("0171 2468013", "01712468013"). Absent on a hand-redacted term. */
+  spellings?: string[];
 }
 
 /** The document viewer's detection-preview state machine (DocumentViewer.tsx's
@@ -43,9 +47,42 @@ export type DetectState =
   | { status: "done"; hits: DetectionHit[] }
   | { status: "failed" };
 
-/** Run the user's current filter policy over the full text. Returns unique
- *  (value, type) hits, longest value first - the order matters for
- *  highlighting, so "Anna Müller-Lüdenscheidt" wins over a contained "Anna". */
+/** One hit per spelling of every entity, unique by (type, case-insensitive
+ *  value), longest value first - the order matters for highlighting, so
+ *  "Anna Müller-Lüdenscheidt" wins over a contained "Anna". */
+export function hitsFromEntities(entities: Entity[]): DetectionHit[] {
+  const seen = new Map<string, DetectionHit>();
+  for (const e of entities) {
+    const spellings = entitySpellings(e);
+    for (const value of spellings) {
+      const key = `${e.type}\0${value.toLowerCase()}`;
+      if (!seen.has(key)) {
+        seen.set(
+          key,
+          spellings.length > 1 ? { value, type: e.type, spellings } : { value, type: e.type },
+        );
+      }
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.value.length - a.value.length);
+}
+
+/** The spellings of the entity a marked text belongs to, case-insensitive;
+ *  the text alone when no hit carries it. */
+export function spellingsOf(hits: DetectionHit[], value: string): string[] {
+  const low = value.trim().toLowerCase();
+  const hit = hits.find((h) => h.value.trim().toLowerCase() === low);
+  return hit?.spellings ?? [hit?.value ?? value];
+}
+
+/** How many distinct values the hits stand for: the spellings of one number
+ *  count once. */
+export function distinctValueCount(hits: DetectionHit[]): number {
+  return new Set(hits.map((h) => `${h.type}\0${(h.spellings?.[0] ?? h.value).toLowerCase()}`)).size;
+}
+
+/** Run the user's current filter policy over the full text and return its
+ *  hits (see hitsFromEntities). */
 export async function runDetectionPreview(
   text: string,
   onProgress?: (done: number, total: number) => void,
@@ -61,14 +98,7 @@ export async function runDetectionPreview(
     },
     onProgress,
   );
-  const seen = new Map<string, DetectionHit>();
-  for (const e of result.entities) {
-    const key = `${e.type}\0${e.value.toLowerCase()}`;
-    if (!seen.has(key) && e.value.trim().length > 0) {
-      seen.set(key, { value: e.value, type: e.type });
-    }
-  }
-  return [...seen.values()].sort((a, b) => b.value.length - a.value.length);
+  return hitsFromEntities(result.entities);
 }
 
 /**
@@ -136,13 +166,17 @@ function boundedAlternative(value: string): string {
  *
  *  The mirror of injectManualHit. Value-keyed and case-insensitive, exactly
  *  like the detection it undoes: one false positive is redacted in every place
- *  it occurs, so one dismissal must clear every place it occurs. States other
- *  than "done" have nothing to fold into and pass through unchanged. */
+ *  it occurs, in every spelling, so one dismissal must clear all of them.
+ *  States other than "done" have nothing to fold into and pass through
+ *  unchanged. */
 export function dismissHit(state: DetectState, value: string): DetectState {
   if (state?.status !== "done") return state;
-  const drop = value.trim().toLowerCase();
-  if (!drop) return state;
-  return { status: "done", hits: state.hits.filter((h) => h.value.trim().toLowerCase() !== drop) };
+  if (!value.trim()) return state;
+  const drop = new Set(spellingsOf(state.hits, value).map((v) => v.trim().toLowerCase()));
+  return {
+    status: "done",
+    hits: state.hits.filter((h) => !drop.has(h.value.trim().toLowerCase())),
+  };
 }
 
 /** Add a value to the device's never-redact list, without duplicates.

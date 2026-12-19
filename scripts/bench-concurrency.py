@@ -64,7 +64,7 @@ def peak_rss_mb() -> float:
 
 async def one(text: str, opts: ScrubOptions) -> float:
     t0 = time.perf_counter()
-    await scrubber.scrub(text, opts, api_key=None, pii=None)
+    await scrubber.scrub(text, opts, api_key=None)
     return time.perf_counter() - t0
 
 
@@ -102,7 +102,7 @@ async def main() -> int:
     # folding either into the first measured request reports a cold start as a
     # concurrency problem. Same reason main.py warms in lifespan.
     t0 = time.perf_counter()
-    await scrubber.scrub(text, opts, api_key=None, pii=None)
+    await scrubber.scrub(text, opts, api_key=None)
     warm = round(time.perf_counter() - t0, 1)
 
     rows = []

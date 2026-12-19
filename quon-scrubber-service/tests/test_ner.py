@@ -1035,12 +1035,15 @@ def test_person_guard_judges_every_occurrence_not_just_the_first():
     """
     from scrubber import _occurrences
 
-    text = "IOPoint: personOnSite … and later a person is on site."
-    assert len(_occurrences(text, "person")) == 2
+    text = "IOPoint: person (personOnSite) … and later a person is on site."
+    # Whole words only, as the replacement paints them: the identifier is
+    # another word and must not get a vote.
+    assert _occurrences(text, "person") == [9, 45]
+    assert _occurrences("the he then He he.", "he") == [4, 15]
     assert _occurrences(text, "nothing-here") == []
     assert _occurrences(text, "") == []
     # Capped, so a pathological document cannot turn the guard quadratic.
-    assert len(_occurrences("ab" * 500, "ab")) == 32
+    assert len(_occurrences("ab " * 500, "ab")) == 32
 
 
 def test_person_rejects_path_punctuation():
@@ -1587,3 +1590,329 @@ def test_kita_kind_prompt_is_not_redacted_end_to_end(monkeypatch):
     )
     persons = {e.value for e in r2.entities if e.type == "PERSON"}
     assert any("Schreiber" in v for v in persons), persons
+
+
+# --- a PERSON claim that runs on into the entity beside it --------------------
+_BESIDE_TEXT = "Kannst du das Angebot für Elif Yıldırım von der Brenner Fördertechnik GmbH prüfen?"
+
+
+def _span_at(text: str, label: str, value: str, score: float = 0.99) -> dict:
+    at = text.index(value)
+    return {"label": label, "text": value, "score": score, "start": at, "end": at + len(value)}
+
+
+def test_a_person_claim_that_runs_into_a_company_gives_way_to_the_name():
+    """spaCy claims "Elif Yıldırım von der Brenner" as one person, GLiNER reads
+    a person and a company. The longer claim was painted: half the company name
+    was hidden inside the person and the other half stayed readable."""
+    from scrubber import _drop_persons_running_into_an_entity as drop
+
+    text = _BESIDE_TEXT
+    spans = [
+        _span_at(text, "person", "Elif Yıldırım"),
+        _span_at(text, "company", "Brenner Fördertechnik GmbH"),
+    ]
+    name = {"type": "PERSON", "value": "Elif Yıldırım", "score": 0.99}
+    long_claim = {"type": "PERSON", "value": "Elif Yıldırım von der Brenner", "score": 0.85}
+    address = {"type": "ADDRESS", "value": "Hafenallee 12", "score": 0.9}
+    assert drop(text, [long_claim, name], spans) == [name]
+    assert drop(text, [address, long_claim, name], spans) == [address, name]
+
+    # The same with the entity in front of the name.
+    text = "Für die Brenner Fördertechnik GmbH und Elif Yıldırım gilt das nicht."
+    spans = [_span_at(text, "company", "Brenner Fördertechnik GmbH")]
+    behind = {"type": "PERSON", "value": "GmbH und Elif Yıldırım", "score": 0.85}
+    assert drop(text, [behind, name], spans) == [name]
+
+
+def test_a_person_claim_stays_when_dropping_it_could_uncover_a_name():
+    """The boundary rule may only remove a claim whose name stays redacted
+    through another one. Each condition that guarantees it, on its own."""
+    from scrubber import _drop_persons_running_into_an_entity as drop
+
+    text = _BESIDE_TEXT
+    person = _span_at(text, "person", "Elif Yıldırım")
+    company = _span_at(text, "company", "Brenner Fördertechnik GmbH")
+    name = {"type": "PERSON", "value": "Elif Yıldırım", "score": 0.99}
+    long_claim = {"type": "PERSON", "value": "Elif Yıldırım von der Brenner", "score": 0.85}
+    both = [long_claim, name]
+
+    # The name is not detected on its own.
+    assert drop(text, [long_claim], [person, company]) == [long_claim]
+    assert drop(text, [long_claim, dict(name, value="Elif")], [person, company]) == [
+        long_claim,
+        dict(name, value="Elif"),
+    ]
+    # The company scores below the bar a contrast label needs to overrule a person.
+    assert drop(text, both, [person, dict(company, score=0.7)]) == both
+    # A span without a position cannot be placed beside anything.
+    unplaced = {k: v for k, v in company.items() if k not in ("start", "end")}
+    assert drop(text, both, [person, unplaced]) == both
+    # The claim also stands in a place where nothing runs into it.
+    twice = text + " Elif Yıldırım von der Brenner hat angerufen."
+    assert drop(twice, both, [person, company]) == both
+    # The span covers the whole claim: that is the veto's question.
+    over = _span_at(text, "company", "Elif Yıldırım von der Brenner Fördertechnik GmbH")
+    assert drop(text, both, [over]) == both
+    # The claim holds the whole company. Nothing is cut in half, and an entity
+    # inside a person claim is the shape of the next case.
+    whole = dict(long_claim, value="Elif Yıldırım von der Brenner Fördertechnik GmbH")
+    assert drop(text, [whole, name], [person, company]) == [whole, name]
+
+    # A surname that is also a town. The place lies inside the claim, the first
+    # name is detected on its own: dropping the claim would leave "von Essen"
+    # readable, and a place is never redacted.
+    text = "Gespräch mit Tim von Essen. Tim meldet sich morgen."
+    full_name = [
+        {"type": "PERSON", "value": "Tim von Essen", "score": 0.9},
+        {"type": "PERSON", "value": "Tim", "score": 0.95},
+    ]
+    assert drop(text, full_name, [_span_at(text, "place", "Essen")]) == full_name
+
+    # The name is detected, but not where the long claim stands: written with
+    # two spaces there, the shorter claim does not find it. Dropping the long
+    # claim would leave that mention readable.
+    text = (
+        "Elif Yıldırım hat angerufen. Das Angebot für Elif  Yıldırım von der "
+        "Brenner Fördertechnik GmbH liegt bei."
+    )
+    spaced = dict(long_claim, value="Elif  Yıldırım von der Brenner")
+    company = _span_at(text, "company", "Brenner Fördertechnik GmbH")
+    assert drop(text, [spaced, name], [_span_at(text, "person", "Elif Yıldırım"), company]) == [
+        spaced,
+        name,
+    ]
+
+    # No lowercase word between name and entity: "Jack London" may be one name,
+    # however confidently the city is scored as a place.
+    text = "Ich habe gestern Jack London gelesen."
+    jack_london = [
+        {"type": "PERSON", "value": "Jack London", "score": 0.85},
+        {"type": "PERSON", "value": "Jack", "score": 0.9},
+    ]
+    assert drop(text, jack_london, [_span_at(text, "place", "London")]) == jack_london
+
+    # Lowercase text: no token reads as a name, so nothing is cut.
+    text = "angebot für elif yıldırım von der brenner fördertechnik gmbh prüfen"
+    lower = [
+        {"type": "PERSON", "value": "elif yıldırım von der brenner", "score": 0.85},
+        {"type": "PERSON", "value": "elif yıldırım", "score": 0.99},
+    ]
+    assert drop(text, lower, [_span_at(text, "company", "brenner fördertechnik gmbh")]) == lower
+
+
+def test_a_person_beside_a_company_is_one_entity_in_the_output(monkeypatch):
+    """Through scrub(), with the claims both detectors make on this sentence."""
+    import gliner_detect
+    from config import settings as _settings
+    from scrubber import scrub
+
+    text = _BESIDE_TEXT
+    spans = [
+        _span_at(text, "person", "Elif Yıldırım"),
+        _span_at(text, "company", "Brenner Fördertechnik GmbH"),
+    ]
+    monkeypatch.setattr(
+        ner,
+        "detect_ner",
+        lambda t, lang: [{"type": "PERSON", "value": "Elif Yıldırım von der Brenner", "score": 0.85}],
+    )
+    monkeypatch.setattr(
+        gliner_detect,
+        "detect_gliner_with_spans",
+        lambda t: ([{"type": "PERSON", "value": "Elif Yıldırım", "score": 0.99}], spans),
+    )
+    monkeypatch.setattr(gliner_detect, "person_crosscheck_keep", lambda *a, **k: True)
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+    assert r.scrubbed == "Kannst du das Angebot für [PERSON] von der Brenner Fördertechnik GmbH prüfen?"
+    assert [(e.type, e.value) for e in r.entities] == [("PERSON", "Elif Yıldırım")]
+
+
+def test_person_and_company_come_apart_with_the_real_detectors(monkeypatch):
+    from config import settings as _settings
+
+    _require_ner()
+    _require_gliner()
+
+    from scrubber import scrub
+
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    r = asyncio.run(scrub(_BESIDE_TEXT, ScrubOptions(language="de")))
+    assert r.scrubbed == "Kannst du das Angebot für [PERSON] von der Brenner Fördertechnik GmbH prüfen?"
+    # A name that carries its own "von der" is one name, and stays one.
+    r = asyncio.run(
+        scrub(
+            "Wir haben mit Clara von der Heide von der Talbach Logistik AG gesprochen.",
+            ScrubOptions(language="de"),
+        )
+    )
+    assert r.scrubbed == "Wir haben mit [PERSON] von der Talbach Logistik AG gesprochen."
+    # A surname that is also a town, with the first name on its own elsewhere.
+    for text in (
+        "Gespräch mit Tim von Essen. Tim meldet sich morgen.",
+        "Hallo Tim, hier ist Tim von Essen, ich melde mich wegen der Rechnung.",
+    ):
+        r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+        assert "Essen" not in r.scrubbed and "Tim" not in r.scrubbed, r.scrubbed
+
+
+def test_gliner_spans_carry_their_position_in_the_whole_text(monkeypatch):
+    """The model reports positions inside the chunk it was shown."""
+    import gliner_detect
+    from config import settings as _settings
+
+    class _Model:
+        offsets = True
+
+        def predict_entities(self, chunk, labels, threshold):
+            at = chunk.find("Brenner GmbH")
+            if at < 0:
+                return []
+            ent = {"label": "company", "text": "Brenner GmbH", "score": 0.9}
+            return [dict(ent, start=at, end=at + 12)] if self.offsets else [ent]
+
+    model = _Model()
+    monkeypatch.setattr(gliner_detect, "_get_model", lambda: model)
+    monkeypatch.setattr(_settings, "gliner_chunk_chars", 40)
+    text = "x" * 50 + " Brenner GmbH " + "y" * 30
+    _dets, spans = gliner_detect.detect_gliner_with_spans(text)
+    assert [(text[s["start"] : s["end"]], s["label"]) for s in spans] == [("Brenner GmbH", "company")]
+
+    # A model that reports none still detects; its spans just have no place.
+    model.offsets = False
+    _dets, spans = gliner_detect.detect_gliner_with_spans(text)
+    assert spans == [{"label": "company", "text": "Brenner GmbH", "score": 0.9}]
+
+
+# --- a postcode and its town, typed in lowercase ------------------------------
+def test_a_place_that_is_a_postcode_and_its_town_is_an_address():
+    """GLiNER reads "50667 köln" as a place, which is never emitted, and the
+    net finds the shape by the town's capital letter. In a message typed in
+    lowercase the postcode stayed readable."""
+    from scrubber import _postcode_towns_among_places as among
+
+    def place(text: str, label: str = "place") -> dict:
+        return {"label": label, "text": text, "score": 0.83}
+
+    got = among([], [place("50667 köln"), place("16999 hohen talbach"), place("16999 Talbach am See")])
+    assert [(d["type"], d["value"], d["score"]) for d in got] == [
+        ("ADDRESS", "50667 köln", 0.83),
+        ("ADDRESS", "16999 hohen talbach", 0.83),
+        ("ADDRESS", "16999 Talbach am See", 0.83),
+    ]
+    # A town alone is a place and stays readable. So does everything that is
+    # not exactly a postcode and a town, another label, and a claim made twice.
+    for dets, spans in [
+        ([], [place("köln")]),
+        ([], [place("1234 talbach")]),
+        ([], [place("16999")]),
+        ([], [place("16999\ntalbach")]),
+        ([], [place("16999 talbach und umgebung im sommer")]),
+        ([], [place("16999 talbach", label="company")]),
+        ([{"type": "ADDRESS", "value": "16999 Talbach"}], [place("16999 talbach")]),
+    ]:
+        assert among(dets, spans) == [], spans
+
+
+def test_a_lowercase_postcode_and_town_are_redacted_in_the_output(monkeypatch):
+    import gliner_detect
+    from config import settings as _settings
+    from scrubber import scrub
+
+    text = "ich wohne in 16999 talbach und suche eine neue wohnung."
+    monkeypatch.setattr(ner, "detect_ner", lambda t, lang: [])
+    monkeypatch.setattr(
+        gliner_detect,
+        "detect_gliner_with_spans",
+        lambda t: ([], [{"label": "place", "text": "16999 talbach", "score": 0.83}]),
+    )
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+    assert r.scrubbed == "ich wohne in [ADRESSE] und suche eine neue wohnung."
+
+
+def test_a_lowercase_postcode_is_caught_by_the_real_detectors(monkeypatch):
+    from config import settings as _settings
+
+    _require_gliner()
+
+    from scrubber import scrub
+
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    text = "mein vermieter will mich aus der wohnung am alten markt 3 in 50667 köln raus haben."
+    r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+    assert "50667" not in r.scrubbed and "köln" not in r.scrubbed
+    # Five digits in front of an ordinary word are not a postcode.
+    text = "ich bin heute 10000 schritte gelaufen und habe dabei 12345 punkte gesammelt."
+    r = asyncio.run(scrub(text, ScrubOptions(language="de")))
+    assert r.scrubbed == text
+
+
+_TYPED_LOWERCASE = (
+    "kurze frage zu meinem mietstreit: mein vermieter, ein gewisser wolf sommer, will mich "
+    "aus der wohnung haben. meine nachbarin kann bezeugen, dass die heizung seit märz kaputt ist."
+)
+
+
+def test_a_lowercase_name_behind_an_article_survives_when_the_model_is_sure(monkeypatch):
+    """"ein gewisser wolf sommer", typed without capitals. The tagger reads two
+    common nouns under an article, and the article rule dropped a claim GLiNER
+    scored at 0.98: the name stayed readable."""
+    from config import settings as _settings
+
+    _require_ner()
+    text = _TYPED_LOWERCASE
+    assert ner.document_is_mixed_case(text) is False
+    assert _zs_ok(text, "wolf sommer", "de", 0.98) is True
+    # Below the bar, or without a score, the article decides as before.
+    assert _zs_ok(text, "wolf sommer", "de", 0.85) is False
+    assert _zs_ok(text, "wolf sommer", "de", None) is False
+    # One word behind an article is a role, however sure the model is.
+    assert _zs_ok(text, "vermieter", "de", 0.98) is False
+    assert _zs_ok(text, "nachbarin", "de", 0.98) is False
+    # A span that opens with an adjective is a noun phrase, in both languages.
+    for phrase_text, value, lang in (
+        ("ich habe gestern mit dem neuen chef gesprochen und er war ziemlich sauer deswegen", "neuen chef", "de"),
+        ("der behandelnde arzt und die leitende oberärztin haben den befund lange besprochen", "behandelnde arzt", "de"),
+        ("i talked to the new manager yesterday and the old landlord was there too for a while", "new manager", "en"),
+    ):
+        assert ner.document_is_mixed_case(phrase_text) is False
+        assert _zs_ok(phrase_text, value, lang, 0.95) is False, value
+    # Two titles are not a given name and a surname.
+    titles = "mein steuerberater herr doktor hat die unterlagen bekommen und meldet sich nächste woche bei mir"
+    assert ner.document_is_mixed_case(titles) is False
+    assert _zs_ok(titles, "herr doktor", "de", 0.99) is False
+    # Capitals in the span: the tagger had its evidence, so the article rule holds.
+    assert _zs_ok("Die Gesellschafter Versammlung stimmt zu.", "Gesellschafter Versammlung", "de", 0.95) is False
+
+    monkeypatch.setattr(_settings, "gliner_lowercase_names", False)
+    assert _zs_ok(text, "wolf sommer", "de", 0.98) is False
+
+
+def test_a_lowercase_name_is_redacted_by_the_real_detectors(monkeypatch):
+    from config import settings as _settings
+
+    _require_ner()
+    _require_gliner()
+
+    from scrubber import scrub
+
+    monkeypatch.setattr(_settings, "gliner_enabled", True)
+
+    text = "ich hab gehört dass ein gewisser wolf sommer am heumarkt 12 in 50667 köln wohnt und dort arbeitet"
+    r = asyncio.run(scrub(text, ScrubOptions(language="auto")))
+    assert "wolf sommer" not in r.scrubbed, r.scrubbed
+    # Role phrases typed the same way stay readable.
+    for text in (
+        "ich habe gestern mit dem neuen chef gesprochen und er war ziemlich sauer deswegen",
+        "gestern hat die kita leitung angerufen und wollte wissen ob wir am freitag kommen können",
+        "the account manager and the project lead both said the sales rep would call me back",
+        "mein steuerberater herr doktor hat die unterlagen bekommen und meldet sich nächste woche bei mir",
+    ):
+        r = asyncio.run(scrub(text, ScrubOptions(language="auto")))
+        assert r.scrubbed == text

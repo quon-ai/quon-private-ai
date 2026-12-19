@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 import re
+from bisect import bisect_right
+from collections.abc import Iterator
 
 from config import settings
 
@@ -30,6 +32,29 @@ _PRESIDIO_TO_QUON = {
     "PHONE_NUMBER": "PHONE",
     "IBAN_CODE": "IBAN",
 }
+
+# --- Long runs ------------------------------------------------------------
+# A pattern that can start anywhere in a run of its own characters ("a.a.a."
+# for a host, digits for an amount) reads the run to its end from every start,
+# and a run of n characters costs n * n steps. One request of the maximum
+# length then holds the process for a minute.
+#
+# The patterns below that have this shape carry a second alternative, tried
+# when the entity does not match: it consumes the part of the run in which no
+# later start can match either, so the scan goes on behind it. Which part
+# that is follows from the pattern and is argued at each one. The alternative
+# only applies to a run of at least this many characters. Shorter runs take
+# the path they always took, and their cost is bounded by this length.
+_LONG_RUN = 64
+
+
+def _skipping(name: str, entity: str, skip: str, flags: int = 0, long_run: int = _LONG_RUN) -> re.Pattern:
+    """`entity` as the group `name`, or else `skip` over a run of `long_run` and more.
+
+    `<n>` in `skip` stands for the run length. A match without the group is a
+    skipped run, not a detection.
+    """
+    return re.compile(rf"(?P<{name}>{entity})|{skip.replace('<n>', str(long_run))}", flags)
 
 # --- Currency-amount detection -------------------------------------------
 # A number adjacent to a currency symbol/word (either order), with an optional
@@ -47,11 +72,17 @@ _MAGNITUDE = (
     r"(?:\s?(?:Milliarde(?:n)?|Million(?:en)?|billion|million|thousand|"
     r"Mrd\.?|Mia\.?|Mio\.?|Mill\.?|Tsd\.?|Tausend|[kKmMbB]\b))?"
 )
-_AMOUNT_RE = re.compile(
-    rf"(?:(?:{_CURRENCY})\s?(?:{_NUMBER}){_MAGNITUDE}"  # $320,000 / €20 million
-    rf"|(?:{_NUMBER}){_MAGNITUDE}\s?(?:{_CURRENCY}))",  # 145.000 € / 2,3 Mio. €
-    re.IGNORECASE,
+_AMOUNT = (
+    rf"(?:{_CURRENCY})\s?(?:{_NUMBER}){_MAGNITUDE}"  # $320,000 / €20 million
+    rf"|(?:{_NUMBER}){_MAGNITUDE}\s?(?:{_CURRENCY})"  # 145.000 € / 2,3 Mio. €
 )
+# The skip (see "Long runs"). A number in front of a currency has to end where
+# its digits end, so in a digit run only the first start and the last three
+# can match: after a failed start the run is skipped up to its last three
+# digits. If those fail too, no currency follows the groups of three behind
+# them, and each of those groups would fail for the same reason.
+_AMOUNT_SKIP = r"(?=[\d.,]{<n>})(?:\d+(?=\d{3}(?!\d))|\d{1,3}(?:[.,]\d{3}(?!\d))*)"
+_AMOUNT_RE = _skipping("amount", _AMOUNT, _AMOUNT_SKIP, re.IGNORECASE)
 
 # --- Phone supplement (recall-first) -------------------------------------
 # Presidio's PhoneRecognizer VALIDATES numbers (real NANP area codes etc.), so a
@@ -62,6 +93,18 @@ _AMOUNT_RE = re.compile(
 _PHONE_SUPPLEMENT_RE = re.compile(
     r"(?<![\w])(?:\+\d{1,3}[ ]?)?\(?\d{3}\)?[ .\-/]\d{3}[ .\-/]\d{4}(?![\w])"
 )
+# An area code in parentheses, as letterheads and forms print it: "(030) 1234567",
+# and from a scanner "( 711 )123456". Presidio drops a number whose area code it
+# does not know. A number in parentheses is also a table row or a negative
+# amount ("Position (10) 1250000", "(2345) 1890"), so the area code needs its
+# leading zero or the spaces a scanner puts inside the parentheses; a year
+# there ("( 2019 ) 1234") is a citation.
+_PAREN_AREA_PHONE_RE = re.compile(
+    r"(?<![\w(])\((?:[^\S\n](?!(?:19|20)\d\d[^\S\n]\))\d{2,5}[^\S\n]|0\d{1,4})\)"
+    r"[^\S\n]?\d{3,8}(?:[ \-/]\d{2,8}){0,3}(?![\w]|[.,]\d)"
+)
+#: Digits a phone number has at least, area code included.
+_PHONE_MIN_DIGITS = 7
 
 # A dotted German/European DATE is not a phone number. Presidio's
 # PhoneRecognizer happily validates "30.05.2028" as a phone (found via the
@@ -122,6 +165,8 @@ TITLE_PATTERN = _TITLE
 # test_titled_name_redacted_end_to_end_without_llm asserts it) - only the NAME is
 # redacted.
 _TITLE_QUALIFIER = r"(?:med|rer|nat|phil|jur|oec|h\.c|habil|Ing|LL\.M|MBA)\.?"
+#: Public alias, for the same reason as TITLE_PATTERN.
+TITLE_QUALIFIER_PATTERN = _TITLE_QUALIFIER
 _TITLED_NAME_RE = re.compile(
     rf"\b(?:{_TITLE}\s+)+(?:{_TITLE_QUALIFIER}\s+)*"
     rf"(?P<name>{_TITLED_NAME}(?:\s+{_TITLED_NAME})?)"
@@ -205,6 +250,49 @@ def kvnr_checksum_ok(value: str) -> bool:
         total += product // 10 + product % 10
     return total % 10 == int(value[9])
 
+
+# The German pension insurance number - the "Versicherungsnummer" of § 147 SGB
+# VI, which payslips call the Sozialversicherungsnummer: area number, birth date
+# DDMMYY, the initial of the birth name, a two-digit serial and a check digit.
+# A payroll row prints it with no label next to it, and there only this rule
+# can see it. The SV-Ausweis spaces it "65 170839 J 003", the Deutsche
+# Rentenversicherung also sets the check digit apart ("65 170839 J 08 8"), and
+# forms and exports join the groups with hyphens. A gap may be empty, hold up to
+# three blanks (a fixed-width PDF pads them) or one dash. The check digit is set
+# apart only when every gap is a blank. Scanners and typists lowercase the
+# letter.
+#
+# Eight digits, a letter and three digits is also an article or order code,
+# so the check digit gates the shape (§ 2 Abs. 6 VKVV): the letter becomes its
+# position in the alphabet as two digits (A=01..Z=26), the twelve digits in
+# front of the check digit are weighted 2,1,2,5,7,1,2,1,2,1,2,1, and the cross
+# sums of the products are added, mod 10. A code of this shape passes 1 time in
+# 10.
+#
+# Neither the birth date nor the area number is checked. The VKVV leaves the
+# date of a person whose birth date is not proven, and a date whose serials ran
+# out, to the carriers, and a number is never corrected once issued (§ 3), so an
+# area number of a carrier that has since merged is still on someone's payslip.
+_PENSION_GAP = r"(?:[^\S\n]{0,3}|[^\S\n]?[-\u2010-\u2013\u2212][^\S\n]?)"
+_PENSION_BLANK = r"[^\S\n]{1,3}"
+_PENSION_NUMBER_RE = re.compile(
+    rf"\b(?:\d{{2}}{_PENSION_GAP}\d{{6}}{_PENSION_GAP}[A-Za-z]{_PENSION_GAP}\d{{3}}"
+    rf"|\d{{2}}{_PENSION_BLANK}\d{{6}}{_PENSION_BLANK}[A-Za-z]{_PENSION_BLANK}\d{{2}}{_PENSION_BLANK}\d)\b"
+)
+_PENSION_NUMBER_WEIGHTS = (2, 1, 2, 5, 7, 1, 2, 1, 2, 1, 2, 1)
+_NOT_ALNUM_RE = re.compile(r"[^\dA-Za-z]")
+
+
+def pension_number_checksum_ok(value: str) -> bool:
+    """True if a pension insurance number candidate carries a valid check digit."""
+    compact = _NOT_ALNUM_RE.sub("", value)
+    digits = f"{compact[:8]}{ord(compact[8].upper()) - 64:02d}{compact[9:11]}"
+    total = 0
+    for digit, weight in zip(digits, _PENSION_NUMBER_WEIGHTS):
+        product = int(digit) * weight
+        total += product // 10 + product % 10
+    return total % 10 == int(compact[11])
+
 # --- Slash dates ------------------------------------------------------------
 # US/EU numeric form ("09/15/1978", "05/12/1962"). Even a 24B model leaked one
 # of these on the golden set, so this is not a small-model weakness - the shape
@@ -219,14 +307,77 @@ _SLASH_DATE_RE = re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b")
 # path. The host is matched, never a bare word: the same corpus case requires
 # the standalone product name "QUON" to SURVIVE while the url containing /quon
 # is redacted, so anything looser would fail that case from the other side.
-_INTERNAL_HOST_RE = re.compile(
+#: Labels that mark a host as internal. Longest alternative first - see below.
+_INTERNAL_LABELS = ("internal", "intern", "corp", "local", "lan")
+_INTERNAL_HOST = (
     # Longest alternative first and a label boundary after it: with "intern"
     # leading, "wiki.internal.acme.com" matched only "wiki.intern" - alternation
     # is leftmost-first, so a shorter alternative silently truncates the host.
-    r"\b(?:[a-z0-9-]+\.)+(?:internal|intern|corp|local|lan)(?![a-z0-9-])"
-    r"(?:\.[a-z0-9-]+)*(?:/\S*)?",
-    re.IGNORECASE,
+    rf"\b(?:[a-z0-9-]+\.)+(?:{'|'.join(_INTERNAL_LABELS)})(?![a-z0-9-])"
+    r"(?:\.[a-z0-9-]+)*(?:/\S*)?"
 )
+# The skip (see "Long runs"). A start that fails has tried the internal label
+# behind every dot of its labels; a later start in the same labels has the
+# same dots in front of it and fewer of them.
+_INTERNAL_HOST_SKIP = r"\b(?=[a-z0-9.-]{<n>})[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?"
+_INTERNAL_HOST_RE = _skipping("host", _INTERNAL_HOST, _INTERNAL_HOST_SKIP, re.IGNORECASE)
+
+# An IPv4 address names a host as a hostname does, when the text uses it as one:
+# in a URL, with a port, or on a line that names IP addresses ("Die IP lautet
+# ...", "IP: a, b") or already holds one of the first two kinds. A bare dotted
+# quad is as often a version ("Version 3.2.1.4") or a section number, and is
+# left alone. Loopback and 0.0.0.0 identify no machine, as in
+# scrubber._looks_like_internal_url.
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_IP_RE = re.compile(
+    rf"(?<![\w.])(?P<ip>{_OCTET}(?:\.{_OCTET}){{3}})(?![\w]|\.\d)"
+    # A port has two digits at least: "Version 10.0.0.1:2" is a version.
+    r"(?P<port>:\d{2,5}(?!\d))?(?P<path>/\S*)?"
+)
+#: "IP", "IPs", "IPv4", and the "IP" of "IP-Adresse" and "IP address".
+_IP_WORD_RE = re.compile(r"\bIP(?:v4|s)?\b")
+
+
+def _ip_hosts(text: str) -> Iterator[str]:
+    candidates = [
+        m for m in _IP_RE.finditer(text) if not m.group("ip").startswith("127.") and m.group("ip") != "0.0.0.0"
+    ]
+    if not candidates:
+        return
+    breaks = [m.start() for m in re.finditer("\n", text)]
+
+    def line_of(at: int) -> int:
+        return bisect_right(breaks, at)
+
+    def used_as_host(m: re.Match) -> bool:
+        return bool(m.group("port")) or text.endswith("://", 0, m.start())
+
+    lines = {line_of(m.start()) for m in _IP_WORD_RE.finditer(text)}
+    lines |= {line_of(m.start()) for m in candidates if used_as_host(m)}
+    for m in candidates:
+        if used_as_host(m) or line_of(m.start()) in lines:
+            yield _trim_url_tail(m.group(0))
+
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+
+
+def _trim_url_tail(value: str) -> str:
+    """A URL without the sentence punctuation that follows it.
+
+    The path is matched as "/\\S*", which runs to the next space, so "siehe
+    wiki.intern.example/quon." captured the full stop. Trailing punctuation
+    is prose, and so is a closing bracket unless the URL opened it.
+    """
+    while value:
+        last = value[-1]
+        if last in ".,;:!?'\"":
+            value = value[:-1]
+        elif last in _CLOSERS and value.count(last) > value.count(_CLOSERS[last]):
+            value = value[:-1]
+        else:
+            break
+    return value
+
 
 # --- Labelled record identifiers --------------------------------------------
 # A bare 7-digit number cannot be matched safely (order numbers, article codes),
@@ -240,6 +391,18 @@ _INTERNAL_HOST_RE = re.compile(
 # identifiers, and the label is what makes the number unambiguous. Widened from
 # 8 labels to the set that actually appears in insurance, banking, payroll, tax
 # and utility documents. group(1) only - the label must stay readable.
+#
+# VAT ID labels: "USt-IdNr.", "USt-IDNr.", "UStIdNr", "USt-ID", the Austrian
+# "UID-Nr." and the English ones. "VAT" and "USt" alone are rates ("USt 19 %"),
+# and "UID" alone is a user id unless an Austrian number follows ("ATU...").
+# The identifier behind one is a TAX_ID, the type GLiNER gives it as well.
+_VAT_LABEL = (
+    r"U[Ss]t\.?-?I[Dd]\.?(?:-?N[Rr])?|UID(?:-?N[Rr])?(?=\.?[^\S\n]*:?[^\S\n]*ATU)"
+    r"|VAT[- ]?(?:(?:[Rr]eg(?:istration)?|[Ii]dentification|IDENTIFICATION)\.?[^\S\n]?"
+    r"(?:[Nn]o|[Nn]umber|NUMBER)|ID|[Nn]o|[Nn]umber)(?![A-Za-z])"
+)
+_VAT_LABEL_RE = re.compile(_VAT_LABEL)
+_WORD_RUN_RE = re.compile(r"\w*")
 _LABELLED_ID_RE = re.compile(
     # MORPHEME, not vocabulary. The first version listed ~30 label words read out
     # of 45 real documents. Measured against a holdout the author never inspected,
@@ -258,8 +421,13 @@ _LABELLED_ID_RE = re.compile(
     # Capturing only the first group is worse than missing the whole thing: the
     # entity list shows a hit while the tail stays in the clear.
     r"\b(?:"
-    r"[A-ZÄÖÜ][a-zäöüß]{2,}(?:nummer|nr|kennzeichen|zeichen|konto|kennung)"
-    r"|Nr|MRN|Police|[A-ZÄÖÜ][a-zäöüß]{1,}-[Ii][Dd]"
+    # PDF extraction joins a two-word label and keeps the second capital
+    # ("KundenServicenummer", "KundenNr"): one inner capital.
+    r"[A-ZÄÖÜ][a-zäöüß]{2,}(?:[A-ZÄÖÜ][a-zäöüß]+)?(?:nummer|Nummer|nr|Nr|kennzeichen|zeichen|konto|kennung)"
+    # A scanner loses the capital ("?itgliedsnummer:"); the colon still marks
+    # a label, which a lowercase word in prose does not have.
+    r"|[a-zäöüß]{3,}(?:nummer|nr|kennzeichen|zeichen|konto|kennung)(?=\.?[^\S\n]*:)"
+    r"|" + _VAT_LABEL + r"|Nr|MRN|Police|[A-ZÄÖÜ][a-zäöüß]{1,}-[Ii][Dd]"
     # ENGLISH labels. The rule was German-only, which is a bilingual-product
     # defect rather than a corpus quirk: "Account: 000123456789" and
     # "API key: sk-live-..." carry no German morpheme, so nothing matched.
@@ -275,7 +443,11 @@ _LABELLED_ID_RE = re.compile(
     # the line and captured "20240110\nK" - a span that no longer matches the text
     # cleanly and is dropped downstream, so the identifier silently stayed in the
     # clear. A label and its value are a LINE-LOCAL construct; a newline ends them.
-    r")\.?[^\S\n]*[:#\-]?[^\S\n]*"
+    # Space, then at most one separator with space of its own. Written as
+    # "space, optional separator, space", a run of blanks with no separator
+    # in it can be split between the two in as many ways as it has
+    # characters, and each split is tried before the match fails.
+    r")\.?[^\S\n]*(?:[:#\-][^\S\n]*)?"
     # First group allows a short run ("Aktenzeichen 12 O 345/24" starts with two
     # digits); the label itself is the strong signal, so the identifier does not
     # need to carry the length requirement as well.
@@ -283,8 +455,28 @@ _LABELLED_ID_RE = re.compile(
     # on a merged two-column line ("Kunden-Nr.: 10023 Seite: 1 von 3") it captured
     # "10023 S" - the S of "Seite". A real identifier fragment is not followed by
     # lowercase ("B-XY 1234", "12 O 345/24" both still match).
-    r"([A-ZÄÖÜ0-9][A-ZÄÖÜ0-9\-/.]{1,}"
-    r"(?:[^\S\n]+[A-ZÄÖÜ0-9][A-ZÄÖÜ0-9\-/.]*(?![a-zäöüß])){0,2})",
+    # A dot belongs to an identifier only between two of its characters
+    # ("12.345.678"), so no group ends in one. "Vers.-Nr. A123456789. Anschrift"
+    # captured "A123456789." and the placeholder took the sentence's full stop;
+    # with a capitalised token behind it ("Kundennummer 4711. BGH hat") the dot
+    # also let the next sentence in as a continuation group.
+    # A scanner puts a space behind such a dot ("12. 345. 678", "A-12. B-34"),
+    # so a dot and space may still join two groups when the second one holds a
+    # digit. Capitals alone there start a sentence ("BGH"); a group with a
+    # digit is far more often the rest of the number, and reading it the other
+    # way would leave that rest readable.
+    r"((?:[A-ZÄÖÜ0-9][A-ZÄÖÜ0-9\-/.]*[A-ZÄÖÜ0-9\-/]"
+    r"|[A-ZÄÖÜ0-9](?=\.[^\S\n]+[A-ZÄÖÜ\-/.]*[0-9]))"
+    # A group of letters ends where its token ends. Cut inside a word it takes
+    # the head of the next label: "Kundennummer: 4711 KV-Nummer: 12" gave
+    # "4711 KV-". A group may end on a digit in front of a word, or the regex
+    # backtracks to a shorter group that the span search cannot place
+    # ("2024 0815-Erstattung" gave "2024 081", and nothing was redacted).
+    r"(?:(?:[^\S\n]+|\.[^\S\n]+(?=[A-ZÄÖÜ\-/.]*[0-9]))[A-ZÄÖÜ0-9]"
+    r"(?:[A-ZÄÖÜ0-9\-/.]*[A-ZÄÖÜ0-9\-/])?(?:(?<=\d)|(?!-?[A-Za-zÄÖÜäöüß]))(?![a-zäöüß])){0,2}"
+    # Numbers printed in groups of digits have more groups than that:
+    # "DE 123 456 789", "Steuernummer 12 345 678 901".
+    r"(?:[^\S\n]+\d{1,4}(?![\w]|[.,]\d)){0,2})",
 )
 
 # US Social Security number. A published, fixed national format - the same class
@@ -294,6 +486,75 @@ _LABELLED_ID_RE = re.compile(
 _SSN_RE = re.compile(
     r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"
 )
+
+# IBANs that Presidio's recogniser cannot confirm, because it checks the check
+# digits. A masked IBAN ("DE12 **** **** **** **34 56", "DE12 XXXX ...") still
+# shows the bank and the end of the account; the mask is what breaks the check.
+_MASKED_IBAN_RE = re.compile(
+    r"(?<![\w*•])[A-Z]{2}[0-9*•]{2}"
+    r"(?:[0-9A-Z*•]{11,30}|(?:[^\S\n][0-9A-Z*•]{4}){2,7}(?:[^\S\n][0-9A-Z*•]{1,3})?)(?![\w*•])"
+)
+_IBAN_MASK_RE = re.compile(r"[*•]|XXXX")
+#: Visible digits a masked IBAN keeps at least, so a mask alone is not one.
+_MASKED_IBAN_MIN_DIGITS = 4
+_iban_countries: frozenset[str] | None = None
+
+
+def _is_iban_country(code: str) -> bool:
+    """Whether an IBAN can start with ``code``, by Presidio's table of formats.
+
+    A masked card number ("XX12 **** **** 3456") has the masked IBAN's shape
+    but no country in front. Without the table every code counts: the value
+    is redacted either way, only its type is at stake.
+    """
+    global _iban_countries
+    if _iban_countries is None:
+        try:
+            from presidio_analyzer.predefined_recognizers.generic.iban_patterns import regex_per_country
+        except ImportError:
+            try:
+                from presidio_analyzer.predefined_recognizers.iban_patterns import regex_per_country
+            except ImportError:
+                regex_per_country = {}
+        _iban_countries = frozenset(regex_per_country)
+    return not _iban_countries or code in _iban_countries
+
+
+# A German IBAN whose "DE" is in another column of the layout: twenty digits,
+# accepted only when "DE" in front of them gives the right check digits. A
+# random run of twenty digits passes one time in 97. The twenty can sit in a
+# longer row of numbers ("Konto 2 89 3704 ..."), so every group of two that
+# opens a run of exactly twenty digits is tried. A group in front of "." or ","
+# and a digit is an amount or a date and ends the row.
+_DIGIT_ROW_RE = re.compile(r"(?<![\w.,])\d+(?:[^\S\n]\d+)*(?![\w]|[.,]\d)")
+_DIGIT_GROUP_RE = re.compile(r"\d+")
+_IBAN_BODY_DIGITS = 20
+
+
+def _german_iban_bodies(text: str) -> Iterator[str]:
+    for row in _DIGIT_ROW_RE.finditer(text):
+        groups = [g.span() for g in _DIGIT_GROUP_RE.finditer(text, row.start(), row.end())]
+        for i, (start, first_end) in enumerate(groups):
+            if first_end - start not in (2, _IBAN_BODY_DIGITS):
+                continue
+            digits, j = 0, i
+            while j < len(groups) and digits < _IBAN_BODY_DIGITS:
+                digits += groups[j][1] - groups[j][0]
+                j += 1
+            g_end = groups[j - 1][1]
+            if digits == _IBAN_BODY_DIGITS:
+                body = "".join(text[start:g_end].split())
+                # iban_check_digits_ok("DE" + body), with "DE" as the number 1314.
+                if int(body[2:] + "1314" + body[:2]) % 97 == 1:
+                    yield text[start:g_end]
+
+
+def iban_check_digits_ok(iban: str) -> bool:
+    """The ISO 13616 check: the IBAN read as a number is 1 modulo 97."""
+    compact = "".join(iban.split()).upper()
+    if len(compact) < 5 or not compact.isalnum():
+        return False
+    return int("".join(str(int(c, 36)) for c in compact[4:] + compact[:4])) % 97 == 1
 
 # API keys and tokens by their VENDOR-DEFINED prefix. These are documented,
 # stable formats (Stripe, GitHub, Slack, AWS) - a token is a credential wherever
@@ -308,9 +569,43 @@ _API_KEY_RE = re.compile(
     r"|gh[pousr]_[A-Za-z0-9]{16,}"                  # github
     r"|xox[baprs]-[A-Za-z0-9\-]{10,}"               # slack
     r"|AKIA[0-9A-Z]{16}"                            # aws access key id
-    r"|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"  # jwt
     r")\b"
 )
+
+# A JWT: three base64url segments with dots between them. It is a pattern of
+# its own because of its cost. A start reads the first segment to its end to
+# learn whether a dot follows, and "eyJ-eyJ-eyJ-..." offers a start every
+# four characters.
+#
+# The skip takes the whole first segment. A later start in it would read to
+# the same end and meet the same dot and the same two segments behind it, so
+# it fails where this one failed.
+_JWT_SEGMENT = r"[A-Za-z0-9_\-]"
+_JWT = rf"\beyJ{_JWT_SEGMENT}{{10,}}\.{_JWT_SEGMENT}{{10,}}\.{_JWT_SEGMENT}{{10,}}\b"
+_JWT_SKIP = rf"\beyJ{_JWT_SEGMENT}{{<n>,}}"
+_JWT_RE = _skipping("jwt", _JWT, _JWT_SKIP)
+
+
+def _next_jwt(text: str, at: int) -> re.Match | None:
+    while (match := _JWT_RE.search(text, at)) is not None:
+        if match.group("jwt") is not None:
+            return match
+        at = match.end()
+    return None
+
+
+def _credentials(text: str) -> Iterator[str]:
+    """Keys and JWTs in the order one pattern holding both would find them:
+    the leftmost first, and none that starts inside the one before it."""
+    key, token = _API_KEY_RE.search(text), _next_jwt(text, 0)
+    while key is not None or token is not None:
+        first = key if token is None or (key is not None and key.start() < token.start()) else token
+        yield first.group(0)
+        at = first.end()
+        if key is not None and key.start() < at:
+            key = _API_KEY_RE.search(text, at)
+        if token is not None and token.start() < at:
+            token = _next_jwt(text, at)
 
 # NAME=value secret assignments - the .env / CI-variable / shell-export shape.
 # This is what every secret scanner keys on, and it is orthogonal to the vendor
@@ -340,7 +635,9 @@ _STREET_SUFFIX = (
 #: same morphology the net uses - a second list would drift. This is the rule
 #: (morpheme) side of address evidence; the digit and PROPN sides live with the
 #: gate.
-_STREET_NAME_TOKEN_RE = re.compile(rf"\w+{_STREET_SUFFIX}\.?$", re.IGNORECASE)
+# The lookbehind says "a word character in front" without reading the token up
+# to the ending from every position in it.
+_STREET_NAME_TOKEN_RE = re.compile(rf"(?<=\w){_STREET_SUFFIX}\.?$", re.IGNORECASE)
 
 
 def looks_like_street_name(value: str) -> bool:
@@ -390,11 +687,154 @@ _ADDRESS_RE = re.compile(
 # sentences capitalise, so "Schreib an a@b. Der Termin..." cannot end up with "Der"
 # as a TLD. And only HORIZONTAL space is tolerated - a line break is a new line,
 # not a split address.
-_OCR_EMAIL_RE = re.compile(
+_OCR_EMAIL = (
     r"\b[A-Za-z0-9._%+\-]+[^\S\n]*@[^\S\n]*"
     r"[A-Za-z0-9\-]+(?:[^\S\n]*\.[^\S\n]*[A-Za-z0-9\-]+)*"
     r"[^\S\n]*\.[^\S\n]*[a-z]{2,24}\b"
 )
+# The skip (see "Long runs"). The part in front of the "@" is read to the end
+# of its run from any start in it, and what follows that end does not depend
+# on the start: if one start fails, all of them do.
+_OCR_EMAIL_SKIP = r"\b[A-Za-z0-9._%+\-]{<n>,}"
+_OCR_EMAIL_RE = _skipping("email", _OCR_EMAIL, _OCR_EMAIL_SKIP)
+
+# The lowercase-TLD guard assumes the next sentence starts with a capital. A
+# message typed in lowercase does not: "... goes to r.baker@fennimore.example.
+# mark it paid" matched through ". mark", and the placeholder took the full
+# stop and the first word of the next sentence. Casing cannot tell a split TLD
+# from a sentence start there, so the domain does: the first dot with space
+# around it ends the address when the address before it is complete and
+# written without spaces, and one word is all that follows it in the match.
+#
+# "Complete" is read from the public suffix list bundled with tldextract, the
+# registry Presidio's own e-mail recogniser validates against; nothing is
+# fetched. Every other match is kept whole. Its ending may be a TLD the
+# scanner garbled ("info@firma. corn"), a scanner that spaced one dot may
+# have spaced the next ("info@stadtwerke. koeln. de"), and what follows the
+# gap may be the rest of the host ("x@mail.corp. firma.de"). A cut can
+# therefore uncover one label, never more.
+_EMAIL_DOT_RE = re.compile(r"([^\S\n]*\.[^\S\n]*)")
+#: TLDs that exist by reservation, not registration (RFC 2606, RFC 6762), plus
+#: the internal labels: an address under one of them is complete as well.
+_UNREGISTERED_TLDS = frozenset({"example", "test", "invalid", "localhost", *_INTERNAL_LABELS})
+#: Labels handed to the suffix lookup. The longest rule in the list has four,
+#: a wildcard adds one, the domain in front of it one more. A fixed number
+#: keeps the lookup independent of how many labels the match has.
+_SUFFIX_LABELS = 6
+_suffix_extract = None
+_suffix_extract_failed = False
+
+
+def _get_suffix_extract():
+    global _suffix_extract, _suffix_extract_failed
+    if _suffix_extract is None and not _suffix_extract_failed:
+        try:
+            import tldextract
+
+            _suffix_extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+        except Exception:  # noqa: BLE001 - without the list every match is kept whole
+            logger.warning("public suffix list unavailable - e-mail matches are not trimmed")
+            _suffix_extract_failed = True
+    return _suffix_extract
+
+
+def email_has_public_suffix(value: str) -> bool:
+    """Presidio's e-mail check - the domain ends in a public suffix - on the bundled list.
+
+    Presidio's own check calls tldextract's default extractor, which downloads
+    the list whenever its cache is empty, with no timeout of its own. Without
+    the list the match is kept: a redaction too many, not an address sent on.
+    The whole match is looked up, as Presidio does: tldextract ends the host
+    at a "?", "/" or "#", so a local part holding one fails the check.
+    """
+    extract = _get_suffix_extract()
+    if extract is None:
+        return True
+    return extract(value).fqdn != ""
+
+
+def _address_of_email_match(value: str) -> str:
+    """An OCR-tolerant e-mail match without the sentence that follows it."""
+    extract = _get_suffix_extract()
+    if extract is None:
+        return value
+    local, at, domain = value.partition("@")
+    lead = domain[: len(domain) - len(domain.lstrip())]
+    parts = _EMAIL_DOT_RE.split(domain.lstrip())
+    labels, seps = parts[0::2], parts[1::2]
+    gap = next((i for i, sep in enumerate(seps, start=1) if sep != "."), None)
+    if gap is None or gap < 2 or len(labels) != gap + 1:
+        return value
+    parsed = extract(".".join(labels[max(0, gap - _SUFFIX_LABELS) : gap]))
+    if labels[gap - 1].lower() in _UNREGISTERED_TLDS or (parsed.domain and parsed.suffix):
+        return local + at + lead + ".".join(labels[:gap])
+    return value
+
+
+# Text extraction drops the space between two fields of a letterhead or a form
+# and glues the next one onto an address: "max.muster@example.org01701234567",
+# "info@talbach.deTelefon". Read as one token, "org0170..." is no TLD, neither
+# e-mail pattern matches, and every rule anchored on a word boundary misses what
+# follows: a phone number, a postcode, a pension insurance number. So the net
+# reads the text with a line break at each such seam, the one text extraction
+# lost. The rules read a line at a time, so no match runs across a seam. The
+# values found are placed in the original text by scrubber.find_spans, which
+# treats the seam the same way.
+#
+# A seam is where a TLD that exists, by the public suffix list or by
+# reservation, meets a digit, a capital after its last lowercase letter, or a
+# capitalised word after its last capital ("ORGAm Markt"). "rails@7.1.0.beta1"
+# is a version, not an address. A TLD is lowercase, capitalised or all
+# capitals, so it never runs across the case change. What a dot and a letter
+# follow is the next label of the domain ("example2.de"). With blanks in the
+# domain the TLD is lowercase, as in _OCR_EMAIL. A capital opens no seam in two
+# kinds of code, where ".to" and ".is" are TLDs: Kotlin's labelled this or super
+# in front of a class name ("this@MainActivity.toString()"), and the matrix
+# product with blanks around it ("x @ self.toTensor()"). A seam search starts
+# only at an "@", and a domain holds none, so the searches do not overlap and
+# the time stays linear.
+_GLUED_SEAM_RE = re.compile(
+    r"@[^\S\n]*[A-Za-z0-9\-]+(?:[^\S\n]*\.[^\S\n]*[A-Za-z0-9\-]+)*[^\S\n]*\.[^\S\n]*"
+    r"([a-z]{2,24}|[A-Z][a-z]{1,23}|[A-Z]{2,24})"
+    r"(?=\d|(?<=[a-z])[A-ZÄÖÜ]|(?<=[A-Z])[A-ZÄÖÜ][a-zäöüß])(?![A-Za-z0-9\-]*\.[A-Za-z])"
+)
+_HAS_BLANK_RE = re.compile(r"\s")
+_KOTLIN_LABEL_RE = re.compile(r"(?<![\w.])(?:this|super)\Z")
+
+
+def _is_code(text: str, match: re.Match) -> bool:
+    at, domain = match.start(), match.group(0)
+    if domain[1:].lstrip()[:1].isupper() and _KOTLIN_LABEL_RE.search(text, max(0, at - 6), at):
+        return True
+    return text[at - 1 : at].isspace() and domain[1:2].isspace()
+
+
+def _seam_after(match: re.Match) -> bool:
+    text, domain, tld = match.string, match.group(0), match.group(1)
+    if _HAS_BLANK_RE.search(domain) and not tld.islower():
+        return False
+    if text[match.end()].isalpha() and _is_code(text, match):
+        return False
+    labels = _EMAIL_DOT_RE.split(domain[1:].strip())[0::2]
+    if labels[-1].lower() in _UNREGISTERED_TLDS:
+        return True
+    extract = _get_suffix_extract()
+    if extract is None:  # without the list, an address that leaks is worse than a split version string
+        return True
+    parsed = extract(".".join(labels[-_SUFFIX_LABELS:]))
+    return bool(parsed.domain and parsed.suffix)
+
+
+def _open_glued_seams(text: str) -> str:
+    """``text`` with a line break between an address's TLD and a field glued to it."""
+    if "@" not in text:
+        return text
+    seams = [m.end() for m in _GLUED_SEAM_RE.finditer(text) if _seam_after(m)]
+    if not seams:
+        return text
+    starts = [0, *seams]
+    return "\n".join(text[a:b] for a, b in zip(starts, [*seams, len(text)]))
+
 
 #: The "PLZ Stadt" half of _ADDRESS_RE, on its own, as an ANCHOR for the street
 #: line that precedes it. Kept in sync with the branch above deliberately - this
@@ -412,6 +852,25 @@ _STREET_LINE_RE = re.compile(
 
 #: How far back to look for the street line. One address block, not a whole form.
 _STREET_LOOKBACK = 120
+
+
+def _lines_in_front_of(text: str, at: int) -> list[tuple[int, str]]:
+    """The line above ``at`` and the part of its own line in front of it, each
+    with the position in the text where it starts.
+
+    Same line, or exactly one line up - no further, or a form's unrelated rows
+    above an address block start matching. The position comes along because
+    the label spans a street line is checked against are positions in the
+    text: a position inside the line, compared with them, says "claimed" for
+    whatever label sits that far from the top of the text.
+    """
+    lines = text[max(0, at - _STREET_LOOKBACK) : at].rsplit("\n", 2)[-2:]
+    start = at - sum(len(line) for line in lines) - (len(lines) - 1)
+    placed = []
+    for line in lines:
+        placed.append((start, line))
+        start += len(line) + 1
+    return placed
 
 #: Words that begin a LAYOUT row, not a street. "Seite 1" directly above a
 #: postcode line matches the street shape perfectly, and forms are full of such
@@ -432,8 +891,69 @@ def _is_layout_row(candidate: str) -> bool:
     return first in _LAYOUT_ROW_WORDS
 
 # Lazily-instantiated recognizers (constructed on first use).
+# Presidio's e-mail pattern, in the parts the bounded form below is built from:
+# a character the local part may open and close with, one it may hold, and the
+# domain.
+_EMAIL_EDGE = r"[!#$%&'*+\-/=?^_`{|}~\w]"
+_EMAIL_INNER = r"[!#$%&'*+\-/=?^_`{|}~\.\w]"
+_EMAIL_DOMAIN = r"\w+(?:-+\w+)*(?:\.\w+(?:-+\w+)*)+"
+#: The pattern presidio-analyzer ships, to notice when it changes.
+_PRESIDIO_EMAIL_PATTERN = (
+    rf"\b((({_EMAIL_EDGE})|({_EMAIL_EDGE}{_EMAIL_INNER}{{0,}}{_EMAIL_EDGE}))[@]{_EMAIL_DOMAIN})\b"
+)
+# The same language in a form that fails in linear time. Presidio's local part
+# is "one character, or first + any + last"; its engine backtracks that second
+# branch in quadratic time when a long run ends in a dot before the "@". With
+# the tail in an optional group it does not.
+#
+# The second alternative is the skip (see "Long runs"). The local part is
+# read to the "@" from any start in its run and what follows does not depend
+# on the start, so one failed start speaks for the rest of the run. The skip
+# opens with a character the local part may open with: at a dot the pattern
+# has not been tried.
+def _bounded_email_pattern(long_run: int = _LONG_RUN) -> str:
+    return (
+        rf"\b(?:{_EMAIL_EDGE}(?:{_EMAIL_INNER}{{0,}}{_EMAIL_EDGE})?[@]{_EMAIL_DOMAIN}\b"
+        rf"|{_EMAIL_EDGE}{_EMAIL_INNER}{{{long_run - 1},}})"
+    )
+
+
+def _bounded_email_recognizer(email_recognizer: type, pattern: type):
+    """Presidio's e-mail recogniser, bounded on long runs.
+
+    Presidio's own pattern needs a minute for 20,000 characters of "a.a.a."
+    in front of an "@", and then gives up on the whole text: its timeout
+    drops the pattern, and a real address further down goes undetected.
+
+    If a new version of Presidio ships another pattern, the stock recogniser
+    is used, still checking domains on the bundled list, and a test fails.
+    """
+    stock = email_recognizer.PATTERNS[0]
+    if len(email_recognizer.PATTERNS) != 1 or stock.regex != _PRESIDIO_EMAIL_PATTERN:
+        logger.warning("Presidio's e-mail pattern changed - long runs are not bounded.")
+        recognizer = email_recognizer()
+        recognizer.validate_result = email_has_public_suffix
+        return recognizer
+
+    class BoundedEmailRecognizer(email_recognizer):
+        def analyze(self, text, entities, nlp_artifacts=None, regex_flags=None):
+            if "@" not in text:
+                return []
+            return super().analyze(text, entities, nlp_artifacts, regex_flags)
+
+        def validate_result(self, pattern_text):
+            # A skipped run is a match of the pattern too; it holds no "@".
+            return "@" in pattern_text and email_has_public_suffix(pattern_text)
+
+    return BoundedEmailRecognizer(patterns=[pattern(stock.name, _bounded_email_pattern(), stock.score)])
+
+
 _recognizers: list | None = None
 _import_failed = False
+
+# Tab, no-break and narrow no-break spaces, the figure and thin spaces of
+# typeset numbers.
+_OTHER_BLANKS = str.maketrans({ch: " " for ch in "\t    "})
 
 
 def _get_recognizers() -> list:
@@ -444,6 +964,7 @@ def _get_recognizers() -> list:
         # Imported lazily so the service starts even if presidio-analyzer is
         # not installed; the fallback path is only hit when Ollama is down.
         try:
+            from presidio_analyzer import Pattern
             from presidio_analyzer.predefined_recognizers import (
                 EmailRecognizer,
                 IbanRecognizer,
@@ -457,7 +978,11 @@ def _get_recognizers() -> list:
             _import_failed = True
             return []
 
-        _recognizers = [EmailRecognizer(), PhoneRecognizer(), IbanRecognizer()]
+        _recognizers = [
+            _bounded_email_recognizer(EmailRecognizer, Pattern),
+            PhoneRecognizer(),
+            IbanRecognizer(),
+        ]
     return _recognizers
 
 
@@ -470,6 +995,8 @@ def detect_safety_net(text: str) -> list[dict]:
     """
     detected: list[dict] = []
     seen: set[tuple[str, str]] = set()
+    # Values only leave this function, so the rules may read a copy.
+    text = _open_glued_seams(text)
 
     def _add(quon_type: str, value: str, score: float) -> None:
         value = value.strip()
@@ -492,13 +1019,37 @@ def detect_safety_net(text: str) -> list[dict]:
             if quon_type is not None:
                 _add(quon_type, text[res.start : res.end], res.score)
 
+    # The IBAN pattern takes only " " or "-" between the groups, so it also
+    # reads a copy with the other blanks as spaces. Only the IBAN rule: a tab
+    # ends a table cell, and its length and check digits reject a match that
+    # runs into the next one, where a phone match would swallow the cell. The
+    # copy has the text's length, so a match is cut from the text in place.
+    plain = text.translate(_OTHER_BLANKS)
+    if plain != text:
+        for recognizer in _get_recognizers():
+            if "IBAN_CODE" in recognizer.supported_entities:
+                for res in recognizer.analyze(text=plain, entities=["IBAN_CODE"], nlp_artifacts=None):
+                    _add("IBAN", text[res.start : res.end], res.score)
+
     if settings.safety_net_amounts:
         for match in _AMOUNT_RE.finditer(text):
-            _add("FINANCIAL_AMOUNT", match.group(0), 0.85)
+            if match.group("amount") is not None:
+                _add("FINANCIAL_AMOUNT", match.group("amount"), 0.85)
 
     # Supplement Presidio with format-based phone catches it validates away.
     for match in _PHONE_SUPPLEMENT_RE.finditer(text):
         _add("PHONE", match.group(0).strip(), 0.8)
+    for match in _PAREN_AREA_PHONE_RE.finditer(text):
+        if sum(c.isdigit() for c in match.group(0)) >= _PHONE_MIN_DIGITS:
+            _add("PHONE", match.group(0).strip(), 0.8)
+
+    for match in _MASKED_IBAN_RE.finditer(text):
+        value = match.group(0)
+        if _IBAN_MASK_RE.search(value) and sum(c.isdigit() for c in value) >= _MASKED_IBAN_MIN_DIGITS:
+            # A masked number with no IBAN country in front is still a number.
+            _add("IBAN" if _is_iban_country(value[:2]) else "OTHER", value, 0.85)
+    for body in _german_iban_bodies(text):
+        _add("IBAN", body, 0.85)
 
     # Honorific + Capitalized name: names spaCy misses on bare title+surname.
     for match in _TITLED_NAME_RE.finditer(text):
@@ -513,10 +1064,15 @@ def detect_safety_net(text: str) -> list[dict]:
         # AND swallowed "Seite". Making the rule line-local fixed the version of
         # this that spanned a newline; this fixes the same-line one. Specificity
         # wins: an explicit label beats a shape guess.
+        # The spans come in text order and do not overlap, so the only one
+        # that can reach into [start, end) is the first that ends behind
+        # start. Comparing against every span costs addresses times labels.
         labelled_spans = [m.span(1) for m in _LABELLED_ID_RE.finditer(text)]
+        labelled_ends = [e for _, e in labelled_spans]
 
         def _claimed_by_a_label(start: int, end: int) -> bool:
-            return any(s < end and start < e for s, e in labelled_spans)
+            first = bisect_right(labelled_ends, start)
+            return first < len(labelled_spans) and labelled_spans[first][0] < end
 
         for match in _ADDRESS_RE.finditer(text):
             if _claimed_by_a_label(*match.span()):
@@ -533,13 +1089,13 @@ def detect_safety_net(text: str) -> list[dict]:
         # It needs no street vocabulary at all and cannot fire on its own - the
         # postcode has to be there first, which is what bounds the FP risk.
         for match in _PLZ_CITY_RE.finditer(text):
-            head = text[: match.start()]
-            # same line, or exactly one line up - no further, or a form's
-            # unrelated rows above an address block start matching.
-            tail = head[-_STREET_LOOKBACK :].rsplit("\n", 2)[-2:]
-            for chunk in tail:
-                m = _STREET_LINE_RE.search(chunk)
-                if m and not _claimed_by_a_label(*m.span()) and not _is_layout_row(m.group(0)):
+            for line_start, line in _lines_in_front_of(text, match.start()):
+                m = _STREET_LINE_RE.search(line)
+                if (
+                    m
+                    and not _claimed_by_a_label(line_start + m.start(), line_start + m.end())
+                    and not _is_layout_row(m.group(0))
+                ):
                     _add("ADDRESS", m.group(0).strip(), 0.75)
                     break
 
@@ -556,6 +1112,10 @@ def detect_safety_net(text: str) -> list[dict]:
         if kvnr_checksum_ok(match.group(0)):
             _add("INSURANCE_ID", match.group(0), 0.85)
 
+    for match in _PENSION_NUMBER_RE.finditer(text):
+        if pension_number_checksum_ok(match.group(0)):
+            _add("INSURANCE_ID", match.group(0), 0.85)
+
     if settings.safety_net_spelled_dates:
         for match in _SLASH_DATE_RE.finditer(text):
             _add("DATE", match.group(0).strip(), 0.8)
@@ -563,22 +1123,43 @@ def detect_safety_net(text: str) -> list[dict]:
             _add("DATE", match.group(0).strip(), 0.8)
 
     for match in _INTERNAL_HOST_RE.finditer(text):
-        _add("INTERNAL_URL", match.group(0).strip(), 0.85)
+        if match.group("host") is not None:
+            _add("INTERNAL_URL", _trim_url_tail(match.group("host").strip()), 0.85)
+
+    for host in _ip_hosts(text):
+        _add("INTERNAL_URL", host, 0.85)
 
     # group(1) only - the label ("MRN") must survive, the identifier must not.
     for match in _LABELLED_ID_RE.finditer(text):
-        _add("OTHER", match.group(1).strip(), 0.8)
+        start, end = match.span(1)
+        # The span search places a value only at word boundaries, and drops
+        # one that ends inside a word ("4711 0815Seite"): the identifier would
+        # stay readable. The rest of that word goes with it.
+        if text[end - 1].isalnum():
+            end = _WORD_RUN_RE.match(text, end).end()
+        # No alternative in front of the VAT labels matches where one of them
+        # does, so a VAT label matching at the start is the one the rule took.
+        kind = "TAX_ID" if _VAT_LABEL_RE.match(text, match.start()) else "OTHER"
+        _add(kind, text[start:end].strip(), 0.8)
 
     for match in _SSN_RE.finditer(text):
         _add("TAX_ID", match.group(0).strip(), 0.9)
 
-    for match in _API_KEY_RE.finditer(text):
-        _add("CREDENTIAL", match.group(0).strip(), 0.9)
+    for credential in _credentials(text):
+        _add("CREDENTIAL", credential.strip(), 0.9)
 
     for match in _SECRET_ASSIGN_RE.finditer(text):
         _add("CREDENTIAL", match.group(1).strip(), 0.9)
 
-    for match in _OCR_EMAIL_RE.finditer(text):
-        _add("EMAIL", match.group(0).strip(), 0.9)
+    # Not finditer: a trimmed match ends before the regex match does, and the
+    # text in between can be the start of the next address.
+    at = 0
+    while "@" in text and (match := _OCR_EMAIL_RE.search(text, at)) is not None:
+        if match.group("email") is None:
+            at = match.end()
+            continue
+        address = _address_of_email_match(match.group("email"))
+        _add("EMAIL", address.strip(), 0.9)
+        at = match.start() + len(address)
 
     return detected

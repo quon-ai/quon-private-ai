@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     # detection to the LLM enrichment layer (which handles lowercase far better).
     # Structured PII (email/phone/IBAN) is case-insensitive and stays unaffected.
     ner_person_require_case_signal: bool = True
+    # A PERSON claim that is a subject pronoun, or a noun phrase behind its own
+    # article ("der AT-Mitarbeiter", "the Registrar"), is dropped unless a
+    # title, a longer name around it or the tagger says it is a name. Applies to
+    # every detector's claims and costs no model call. See
+    # ner.noun_phrase_reason.
+    person_noun_phrase_guard: bool = True
 
 
     # --- Agents (server-side web-watch, Option C) -------------------------
@@ -165,6 +171,11 @@ class Settings(BaseSettings):
     #: confidence a fifth, independent interlock, so a name the tagger happens
     #: to misread still survives when GLiNER is sure of it.
     gliner_common_noun_max_score: float = 0.90
+    #: In text typed without capitals, an article in front of two or more
+    #: lowercase words does not veto a PERSON claim that reaches the score
+    #: above ("ein gewisser wolf sommer"). The tagger cannot tell a name from a
+    #: noun there, so the article rule would drop every such name.
+    gliner_lowercase_names: bool = True
     gliner_chunk_chars: int = 1200
     #: How many chunks to score CONCURRENTLY. 0 = one per available core.
     #: Chunks are independent, so this is pure wall-clock: the scrub path measured
@@ -261,6 +272,20 @@ class Settings(BaseSettings):
     # The street of a detected "street + number" address is redacted where it
     # stands alone in the same text. Needs no model.
     address_street_propagation: bool = True
+    # A detected IBAN, insurance number or phone number is redacted in its other
+    # spellings in the same text ("13 020587 M 518" beside "13020587M518").
+    # Needs no model.
+    number_spelling_propagation: bool = True
+    # A "place" span that is a postcode and its town ("50667 köln") is redacted
+    # as ADDRESS. The net reads that shape by the town's capital letter, which a
+    # message typed in lowercase does not have. Costs no model call.
+    gliner_postcode_promotion: bool = True
+    # A PERSON claim that covers half of the entity beside it ("Elif Yıldırım
+    # von der Brenner", in front of "Brenner Fördertechnik GmbH") is dropped
+    # when the name itself is also detected on its own. The other entity must
+    # reach gliner_veto_min_score, the bar a contrast label needs to veto a
+    # person, and it must reach past the claim.
+    gliner_person_boundary: bool = True
     #: "" (fp32) or "int8". Leave it empty - measured on the production box,
     #: torch dynamic int8 destroys this model:
     #:
@@ -342,6 +367,18 @@ class Settings(BaseSettings):
     # a contact address, both optional. Empty = the page offers sign-in instead.
     demo_contact_url: str = ""
     demo_contact_email: str = ""
+
+    # Connect tokens (POST/GET/DELETE /auth/tokens): bearer tokens that can call
+    # POST /scrub and nothing else, for the browser extension. Off by default,
+    # so an instance accepts no bearer on /scrub until its operator opts in.
+    api_tokens_enabled: bool = False
+    api_token_ttl_days: int = 180
+    api_token_max_per_user: int = 10
+    # Per token, fixed one-minute window; each token also runs one request at a time.
+    api_token_scrub_per_minute: int = 120
+    # Raw body cap for POST /scrub. The app sends pieces of at most 12000
+    # characters, the endpoint refuses texts over max_text_length with 413.
+    scrub_max_body_bytes: int = 256 * 1024
 
     # SSRF guard: provider base_urls (BYOK / custom connections) must be https and
     # resolve to public IPs. Set true only for a self-host pointing at a local

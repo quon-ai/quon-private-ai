@@ -105,3 +105,46 @@ test("a detected value can be dismissed in one click and stays dismissed", async
     new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
   );
 });
+
+// The backend redacts every spelling of one number under one placeholder
+// ("0171 2468013" and "01712468013"), so the preview marks every spelling, and
+// dismissing one releases them all - each spelling is redacted on its own
+// otherwise.
+test("every spelling of a number is marked, and one click releases them all", async ({
+  page,
+}, testInfo) => {
+  test.slow();
+
+  await login(page, sharedCreds());
+  await page.goto("/documents");
+
+  // A fresh number per run: the dismissal lands on the account's never-redact list.
+  const digits = String(Date.now()).slice(-7);
+  const spaced = `0171 ${digits}`;
+  const compact = `0171${digits}`;
+  const fname = `spellings-${testInfo.project.name}-${Date.now()}.txt`;
+  await page.setInputFiles('input[type="file"]', {
+    name: fname,
+    mimeType: "text/plain",
+    buffer: Buffer.from(`Erreichbar unter ${spaced}, abends unter ${compact}. Sonst nichts.`),
+  });
+  const docRow = page.getByRole("button", { name: new RegExp(`${fname}.*Indexed`) });
+  await expect(docRow).toBeVisible({ timeout: 120_000 });
+  await docRow.click();
+
+  const viewer = page.getByRole("dialog");
+  await viewer.getByRole("button", { name: /Show detection/ }).click();
+
+  const marks = viewer.locator('mark[data-quon-hit="PHONE"]');
+  await expect(marks).toHaveText([spaced, compact], { timeout: 60_000 });
+
+  // A click on the second spelling clears both.
+  await marks.nth(1).click();
+  await expect(viewer.locator('mark[data-quon-hit="PHONE"]')).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await page.goto("/settings");
+  const list = page.getByRole("textbox", { name: /Never redact|Nie schwärzen/i });
+  await expect(list).toHaveValue(new RegExp(spaced));
+  await expect(list).toHaveValue(new RegExp(compact));
+});

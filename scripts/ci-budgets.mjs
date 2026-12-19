@@ -46,6 +46,10 @@ export const JOBS = [
     budget: (process.env.CI_RUNNER ? 55 : 80) * 60,
     timeout: 100 * 60,
   },
+  // measured on a laptop: about 2 min (two installs, typecheck, unit, build,
+  // the browser suite). Not yet measured on the runner; set this from its first
+  // runs, and until then 8 min is a tripwire, not a target.
+  { match: /^Extension/, label: "Extension", budget: 8 * 60, timeout: 15 * 60 },
   // measured: 5m36s with a warm cargo cache.
   { match: /^Native/, label: "Native", budget: 12 * 60, timeout: 30 * 60 },
   // Listed so checkTimeoutDrift() below sees every timeout-minutes in ci.yml -

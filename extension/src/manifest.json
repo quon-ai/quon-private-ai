@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "QUON – Schwärzen für KI-Chats",
+  "short_name": "QUON",
+  "version": "0.1.0",
+  "description": "Schwärzt persönliche Daten in deinen Nachrichten und Dateien, bevor sie an claude.ai oder chatgpt.com gehen. Erkennung über deinen eigenen QUON-Server.",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "QUON",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "alarms",
+    "declarativeNetRequestWithHostAccess",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://claude.ai/*",
+    "https://chatgpt.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "default_deny",
+        "enabled": true,
+        "path": "rules/default-deny.json"
+      }
+    ]
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "frame.html",
+        "assets/*"
+      ],
+      "matches": [
+        "https://claude.ai/*",
+        "https://chatgpt.com/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; frame-ancestors https://claude.ai https://chatgpt.com"
+  }
+}

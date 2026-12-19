@@ -72,7 +72,7 @@ ENTITY_TYPES: list[dict[str, str]] = [
     {
         "type": "INSURANCE_ID",
         "placeholder": "[VERSICHERUNGS-ID]",
-        "description": "Health insurance / policy numbers",
+        "description": "Health and pension insurance numbers, policy numbers",
     },
     {
         "type": "ADDRESS",

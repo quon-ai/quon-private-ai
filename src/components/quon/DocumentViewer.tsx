@@ -21,8 +21,10 @@ import { fetchOriginal } from "@/lib/documents/originalSync";
 import { loadOriginal, originalKind } from "@/lib/documents/originalStore";
 import {
   dismissHit,
+  distinctValueCount,
   runDetectionPreview,
   segmentText,
+  spellingsOf,
   withNeverRedacted,
   highlightDomText,
   injectManualHit,
@@ -279,7 +281,9 @@ export function DocumentViewer({
   // always visible and reversible; an invisible allow-list would be a leak
   // with a nice UI.
   function handleNeverRedact(hit: DetectionHit) {
-    quon.setNeverRedact(withNeverRedacted(neverRedactList, hit.value));
+    // Every spelling of the number: each one is redacted on its own otherwise.
+    const values = spellingsOf(detect?.status === "done" ? detect.hits : [], hit.value);
+    quon.setNeverRedact(values.reduce(withNeverRedacted, neverRedactList));
     // Fold it out of the current preview immediately - the values are already
     // in hand, so there is no re-scrub and nothing new leaves the device.
     setDetect((d) => dismissHit(d, hit.value));
@@ -377,7 +381,7 @@ export function DocumentViewer({
           <div className="space-y-0.5" data-testid="detect-result">
             <p className="text-[11px] text-quon-muted">
               {detect.hits.length > 0
-                ? t("docs.detectDone", { count: detect.hits.length })
+                ? t("docs.detectDone", { count: distinctValueCount(detect.hits) })
                 : t("docs.detectNone")}
             </p>
             {/* The marks are interactive, and nothing else says so. Only

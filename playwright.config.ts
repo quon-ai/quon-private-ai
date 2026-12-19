@@ -127,6 +127,9 @@ export default defineConfig({
         `RUNTIME_SETTINGS_PATH=${TMP_DIR}/runtime_settings.json ` +
         `DATABASE_PATH=${TEST_DB} RATE_LIMIT_ENABLED=false DEMO_SCRUB_ENABLED=true DEMO_CONTACT_URL=https://example.org/waitlist DEMO_CONTACT_EMAIL=hello@example.org LLM_ENRICHMENT=false QUON_TEST_LIGHT_KDF=1 ` +
         `EMAIL_VERIFICATION=required SIGNUP_INVITE_CODE= SMTP_HOST= OPENROUTER_API_KEY= COOKIE_SECURE=false ` +
+        // Connect keys for the browser extension are off by default;
+        // extension-key.spec needs the Settings card and the bearer on /scrub.
+        `API_TOKENS_ENABLED=true ` +
         `./.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port ${API_PORT} ` +
         `2>&1 | tee ${BACKEND_LOG}`,
       url: `http://localhost:${API_PORT}/health`,

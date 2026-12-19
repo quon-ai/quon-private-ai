@@ -19,9 +19,9 @@
 
 import { scrubText, type Entity, type ScrubOptions, type ScrubResult } from "@/lib/quonApi";
 
-/** Per-piece target size. Kept below the backend's cloud chunk (12000) so each
- *  piece is a single LLM round-trip - fast, and never near the edge timeout. */
-export const SCRUB_PIECE_CHARS = 8000;
+export { SCRUB_PIECE_CHARS, splitForScrub } from "@/lib/redaction-core/chunk";
+import { SCRUB_PIECE_CHARS, splitForScrub } from "@/lib/redaction-core/chunk";
+
 /** Above this total we split; at or below it a single /scrub is fine. */
 export const SCRUB_SPLIT_THRESHOLD = 12000;
 /** Max concurrent /scrub requests. Measured on the live stack with 25x8k
@@ -75,47 +75,6 @@ async function scrubPieceWithRetry(
   throw lastErr;
 }
 
-/**
- * Greedily pack `text` into pieces of at most `maxChars`, preferring paragraph
- * (blank-line) then line boundaries so entities aren't split across a cut. The
- * pieces concatenate back to exactly the original text (boundaries are kept with
- * the preceding piece), so re-joining the scrubbed pieces reproduces the full
- * scrubbed text. A single atom longer than `maxChars` is hard-sliced. Exported
- * for testing.
- */
-export function splitForScrub(text: string, maxChars: number = SCRUB_PIECE_CHARS): string[] {
-  if (text.length <= maxChars) return text.length ? [text] : [];
-  // Split into atoms that still concatenate to the original: keep each separator
-  // attached to the atom before it.
-  const atoms: string[] = [];
-  const re = /[^\n]*(?:\n+|$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    if (m[0] === "") break; // zero-width match at end
-    atoms.push(m[0]);
-    if (re.lastIndex >= text.length) break;
-  }
-
-  const pieces: string[] = [];
-  let cur = "";
-  const flush = () => {
-    if (cur) pieces.push(cur);
-    cur = "";
-  };
-  for (let atom of atoms) {
-    while (atom.length > maxChars) {
-      // An oversized single line: emit what we have, then hard-slice the atom.
-      flush();
-      pieces.push(atom.slice(0, maxChars));
-      atom = atom.slice(maxChars);
-    }
-    if (cur.length + atom.length > maxChars) flush();
-    cur += atom;
-  }
-  flush();
-  return pieces;
-}
-
 /** Run `tasks` with a bounded number in flight, preserving result order. Any
  *  rejection propagates (fail-closed) after in-flight tasks settle. */
 async function mapLimit<T, R>(
@@ -142,42 +101,56 @@ const placeholderRe = /\[([A-ZÄÖÜ_]+)_(\d+)\]/g;
  * Fold several independently-scrubbed pieces into one result with a shared,
  * value-aware placeholder namespace. Within each piece, every local placeholder
  * `[TYPE_n]` is rewritten to a global `[TYPE_k]`, where the same (type, value)
- * always maps to the same global placeholder across pieces. Returns the joined
- * scrubbed text + the de-duplicated entity list. Exported for testing.
+ * always maps to the same global placeholder across pieces. A piece whose value
+ * or one of its spellings an earlier piece reported joins that entity, and the
+ * entity collects every spelling. Returns the joined scrubbed text + the
+ * de-duplicated entity list. Exported for testing.
  */
 export function mergeScrubPieces(pieces: Array<Pick<ScrubResult, "scrubbed" | "entities">>): {
   scrubbed: string;
   entities: Entity[];
 } {
-  const valueToGlobal = new Map<string, string>(); // "TYPE\0value" -> "[TYPE_k]"
+  const spellingToGlobal = new Map<string, Entity>(); // "TYPE\0spelling" -> global entity
   const nextByType = new Map<string, number>();
   const entities: Entity[] = [];
 
-  const globalFor = (type: string, value: string, confidence: number): string => {
-    const key = `${type}\0${value}`;
-    const seen = valueToGlobal.get(key);
-    if (seen) return seen;
-    const n = (nextByType.get(type) ?? 0) + 1;
-    nextByType.set(type, n);
-    const placeholder = `[${type}_${n}]`;
-    valueToGlobal.set(key, placeholder);
-    entities.push({ type, value, placeholder, confidence });
-    return placeholder;
+  const globalFor = (type: string, local: Entity): string => {
+    const spellings = [local.value, ...(local.spellings ?? [])];
+    let entity = spellings
+      .map((v) => spellingToGlobal.get(`${type}\0${v}`))
+      .find((e) => e !== undefined);
+    if (!entity) {
+      const n = (nextByType.get(type) ?? 0) + 1;
+      nextByType.set(type, n);
+      entity = {
+        type,
+        value: local.value,
+        placeholder: `[${type}_${n}]`,
+        confidence: local.confidence,
+      };
+      entities.push(entity);
+    }
+    for (const v of spellings) {
+      const key = `${type}\0${v}`;
+      if (!spellingToGlobal.has(key)) spellingToGlobal.set(key, entity);
+      if (v !== entity.value && !entity.spellings?.includes(v)) {
+        entity.spellings = [...(entity.spellings ?? []), v];
+      }
+    }
+    return entity.placeholder;
   };
 
   const outTexts = pieces.map((piece) => {
-    // Local placeholder -> value, from this piece's entity list.
-    const localToValue = new Map<string, { type: string; value: string; confidence: number }>();
-    for (const e of piece.entities) {
-      localToValue.set(e.placeholder, { type: e.type, value: e.value, confidence: e.confidence });
-    }
+    // Local placeholder -> entity, from this piece's entity list.
+    const localEntity = new Map<string, Entity>();
+    for (const e of piece.entities) localEntity.set(e.placeholder, e);
     // Rewrite every placeholder occurrence in the piece's scrubbed text.
     return piece.scrubbed.replace(placeholderRe, (match, type: string) => {
-      const info = localToValue.get(match);
+      const info = localEntity.get(match);
       // A placeholder with no matching entity (shouldn't happen) is left as-is,
       // but never leaks a value - it's already a placeholder.
       if (!info) return match;
-      return globalFor(info.type ?? type, info.value, info.confidence);
+      return globalFor(info.type ?? type, info);
     });
   });
 

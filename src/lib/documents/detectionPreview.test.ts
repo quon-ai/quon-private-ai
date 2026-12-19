@@ -8,11 +8,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildHighlightRegex,
   dismissHit,
+  distinctValueCount,
   withNeverRedacted,
   hasPlaceableText,
   highlightDomText,
+  hitsFromEntities,
   injectManualHit,
   segmentText,
+  spellingsOf,
   type DetectionHit,
   type DetectState,
 } from "./detectionPreview";
@@ -255,5 +258,71 @@ describe("dismissing a false positive", () => {
     expect(withNeverRedacted(["Schutz"], "schutz")).toEqual(["Schutz"]);
     expect(withNeverRedacted(["Schutz"], " Risikoperson ")).toEqual(["Schutz", "Risikoperson"]);
     expect(withNeverRedacted(["Schutz"], "  ")).toEqual(["Schutz"]);
+  });
+});
+
+describe("every spelling of one number", () => {
+  const phone = {
+    type: "PHONE",
+    value: "0171 2468013",
+    placeholder: "[PHONE_1]",
+    confidence: 0.8,
+    spellings: ["01712468013"],
+  };
+  const email = {
+    type: "EMAIL",
+    value: "kontakt@example.com",
+    placeholder: "[EMAIL_1]",
+    confidence: 1,
+  };
+  const spellings = ["0171 2468013", "01712468013"];
+
+  it("makes one hit per spelling, longest first, each knowing the others", () => {
+    expect(hitsFromEntities([email, phone])).toEqual([
+      { value: "kontakt@example.com", type: "EMAIL" },
+      { value: "0171 2468013", type: "PHONE", spellings },
+      { value: "01712468013", type: "PHONE", spellings },
+    ]);
+  });
+
+  it("marks both spellings in the text", () => {
+    const segs = segmentText("Tel 0171 2468013, sonst 01712468013.", hitsFromEntities([phone]));
+    expect(segs.filter((s) => s.type)).toEqual([
+      { text: "0171 2468013", type: "PHONE" },
+      { text: "01712468013", type: "PHONE" },
+    ]);
+  });
+
+  it("drops a spelling that only differs in case, and empty ones", () => {
+    const person = { ...email, type: "PERSON", value: "Anna", spellings: ["ANNA", " "] };
+    expect(hitsFromEntities([person])).toEqual([{ value: "Anna", type: "PERSON" }]);
+  });
+
+  it("finds the spellings of a marked text, and the text alone without a hit", () => {
+    const hits = hitsFromEntities([phone, email]);
+    expect(spellingsOf(hits, "01712468013")).toEqual(spellings);
+    expect(spellingsOf(hits, "KONTAKT@example.com")).toEqual(["kontakt@example.com"]);
+    expect(spellingsOf(hits, "Unbekannt")).toEqual(["Unbekannt"]);
+  });
+
+  it("dismisses every spelling with one click on any of them", () => {
+    const done: DetectState = { status: "done", hits: hitsFromEntities([phone, email]) };
+    expect(dismissHit(done, "01712468013")).toEqual({
+      status: "done",
+      hits: [{ value: "kontakt@example.com", type: "EMAIL" }],
+    });
+  });
+
+  it("counts the spellings of one number as one value", () => {
+    expect(distinctValueCount(hitsFromEntities([phone, email]))).toBe(2);
+    expect(distinctValueCount([{ value: "Anna", type: "PERSON" }])).toBe(1);
+  });
+
+  it("puts every spelling on the never-redact list", () => {
+    const hits = hitsFromEntities([phone]);
+    expect(spellingsOf(hits, "0171 2468013").reduce(withNeverRedacted, ["Schutz"])).toEqual([
+      "Schutz",
+      ...spellings,
+    ]);
   });
 });

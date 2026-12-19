@@ -4,7 +4,7 @@ import { Eye, EyeOff, ShieldAlert, ShieldOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n/i18n";
 import { entityStyle } from "@/lib/quonEntityStyles";
-import { enrichmentSkipReason, type Entity } from "@/lib/quonApi";
+import { enrichmentSkipReason, entitySpellings, type Entity } from "@/lib/quonApi";
 import { Notice } from "./Notice";
 
 interface RedactionDetailProps {
@@ -27,9 +27,9 @@ interface RedactionDetailProps {
   onResendWithoutFilter?: () => void;
   /** True while a generation is already running for this chat. */
   resendDisabled?: boolean;
-  /** Release one value for FUTURE sends (adds to the device's never-redact
-   *  list). Omit to hide the per-row action. */
-  onNeverRedact?: (value: string) => void;
+  /** Release one entity for FUTURE sends: every spelling of it goes onto the
+   *  device's never-redact list. Omit to hide the per-row action. */
+  onNeverRedact?: (values: string[]) => void;
 }
 
 /**
@@ -135,7 +135,7 @@ export function RedactionDetail({
                   ) : (
                     <button
                       onClick={() => {
-                        onNeverRedact(entity.value);
+                        onNeverRedact(entitySpellings(entity));
                         setReleased((prev) => new Set(prev).add(entity.value.toLowerCase()));
                       }}
                       title={t("chat.neverRedactHint")}

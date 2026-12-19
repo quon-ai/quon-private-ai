@@ -65,11 +65,11 @@ def _bypass_auth():
     """Same dependency-override as test_api's autouse fixture (module-scoped
     there, so it does not apply here automatically): this eval measures
     detection quality, not auth."""
-    app.dependency_overrides[_auth.current_active_user] = lambda: _auth.User(
+    app.dependency_overrides[_auth.scrub_caller] = lambda: _auth.User(
         id="realworld-eval", email="eval@quon.local", status="active", session_id="eval"
     )
     yield
-    app.dependency_overrides.pop(_auth.current_active_user, None)
+    app.dependency_overrides.pop(_auth.scrub_caller, None)
 
 
 def _data_dir() -> Path:

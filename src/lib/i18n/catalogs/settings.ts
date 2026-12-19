@@ -265,6 +265,34 @@ export const settings = {
     "settings.protectionReviewShort": "Review",
     "settings.protectionReviewDesc":
       "Make sure that no personal data is in your prompt, by reviewing and manually redacting your data",
+
+    // ExtensionTokensCard.tsx
+    "settings.extensionTitle": "Browser extension",
+    "settings.extensionDesc":
+      "With a connect key, the QUON extension redacts your messages on other AI sites through this server. The key can only redact, nothing else.",
+    "settings.extensionServer": "Server address",
+    "settings.extensionLabelField": "Key name",
+    "settings.extensionLabelPlaceholder": "e.g. Laptop Chrome",
+    "settings.extensionCreate": "Create key",
+    "settings.extensionShownOnce": "Copy the key now. It is shown only this once.",
+    "settings.extensionKeyAria": "Connect key",
+    "settings.extensionCopy": "Copy",
+    "settings.extensionCopied": "Copied",
+    "settings.extensionDone": "Done",
+    "settings.extensionEmpty": "No key created yet.",
+    "settings.extensionUnnamed": "Unnamed",
+    "settings.extensionCreatedOn": "Created {date}",
+    "settings.extensionLastUsed": "Last used {date}",
+    "settings.extensionNeverUsed": "Never used",
+    "settings.extensionValidUntil": "Valid until {date}",
+    "settings.extensionExpired": "Expired",
+    "settings.extensionRevoke": "Revoke",
+    "settings.extensionRevokeTitle": "Revoke key?",
+    "settings.extensionRevokeConfirm":
+      "The extension using this key will no longer be able to redact.",
+    "settings.extensionTooMany":
+      "You already have the maximum number of keys. Revoke one you no longer need first.",
+    "settings.extensionFailed": "That did not work. Please try again.",
   },
   de: {
     "settings.pageTitle": "Einstellungen",
@@ -524,5 +552,34 @@ export const settings = {
     "settings.protectionReviewShort": "Review",
     "settings.protectionReviewDesc":
       "Du prüfst jede Nachricht selbst und schwärzt persönliche Daten von Hand, bevor sie rausgeht",
+
+    // ExtensionTokensCard.tsx
+    "settings.extensionTitle": "Browser-Erweiterung",
+    "settings.extensionDesc":
+      "Mit einem Verbindungsschlüssel schwärzt die QUON-Erweiterung über diesen Server deine Nachrichten auf anderen KI-Seiten. Der Schlüssel kann nur schwärzen, sonst nichts.",
+    "settings.extensionServer": "Server-Adresse",
+    "settings.extensionLabelField": "Name des Schlüssels",
+    "settings.extensionLabelPlaceholder": "z. B. Laptop Chrome",
+    "settings.extensionCreate": "Schlüssel erstellen",
+    "settings.extensionShownOnce":
+      "Kopiere den Schlüssel jetzt. Er wird nur dieses eine Mal angezeigt.",
+    "settings.extensionKeyAria": "Verbindungsschlüssel",
+    "settings.extensionCopy": "Kopieren",
+    "settings.extensionCopied": "Kopiert",
+    "settings.extensionDone": "Fertig",
+    "settings.extensionEmpty": "Noch kein Schlüssel erstellt.",
+    "settings.extensionUnnamed": "Ohne Namen",
+    "settings.extensionCreatedOn": "Erstellt am {date}",
+    "settings.extensionLastUsed": "Zuletzt benutzt am {date}",
+    "settings.extensionNeverUsed": "Noch nie benutzt",
+    "settings.extensionValidUntil": "Gültig bis {date}",
+    "settings.extensionExpired": "Abgelaufen",
+    "settings.extensionRevoke": "Widerrufen",
+    "settings.extensionRevokeTitle": "Schlüssel widerrufen?",
+    "settings.extensionRevokeConfirm":
+      "Die Erweiterung, die diesen Schlüssel nutzt, kann danach nicht mehr schwärzen.",
+    "settings.extensionTooMany":
+      "Du hast schon so viele Schlüssel wie möglich erstellt. Widerrufe zuerst einen, den du nicht mehr brauchst.",
+    "settings.extensionFailed": "Das hat nicht geklappt. Versuch es bitte noch einmal.",
   },
 } as const;

@@ -1,0 +1,72 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "requestDomains": [
+        "claude.ai",
+        "chatgpt.com",
+        "oaiusercontent.com"
+      ],
+      "requestMethods": [
+        "post",
+        "put",
+        "patch",
+        "delete"
+      ],
+      "resourceTypes": [
+        "xmlhttprequest",
+        "other",
+        "ping",
+        "main_frame",
+        "sub_frame",
+        "media",
+        "object"
+      ]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 1,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "requestDomains": [
+        "claude.ai",
+        "chatgpt.com",
+        "oaiusercontent.com"
+      ],
+      "resourceTypes": [
+        "websocket"
+      ]
+    }
+  },
+  {
+    "id": 3,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "permissions-policy",
+          "operation": "append",
+          "value": "microphone=(), display-capture=()"
+        }
+      ]
+    },
+    "condition": {
+      "requestDomains": [
+        "claude.ai",
+        "chatgpt.com"
+      ],
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  }
+]

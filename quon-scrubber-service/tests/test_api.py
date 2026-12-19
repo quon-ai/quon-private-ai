@@ -50,11 +50,15 @@ def _bypass_auth():
     """/scrub and /chat now require an active session. This suite tests detection
     quality, not auth - override the dependency to a fixed active user, scoped to
     each test so it never leaks into the real auth/sync tests."""
-    app.dependency_overrides[_auth.current_active_user] = lambda: _auth.User(
+    user = lambda: _auth.User(  # noqa: E731
         id="test-user", email="test@quon.local", status="active", session_id="test"
     )
+    # /scrub resolves its caller through scrub_caller, /chat through current_active_user.
+    app.dependency_overrides[_auth.current_active_user] = user
+    app.dependency_overrides[_auth.scrub_caller] = user
     yield
     app.dependency_overrides.pop(_auth.current_active_user, None)
+    app.dependency_overrides.pop(_auth.scrub_caller, None)
 
 from tests.report_paths import WRITE_BASELINE, report_path_for
 

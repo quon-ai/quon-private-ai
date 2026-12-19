@@ -2,7 +2,8 @@
  * Tab shell for the Settings screen.
  *
  * Tabs (in order):
- *   Detection  - ProtectionLevelCard · DetectionTypesCard · RedactionListsCard
+ *   Detection  - ProtectionLevelCard · DetectionTypesCard · RedactionListsCard ·
+ *                ExtensionTokensCard (only when the server accepts connect tokens)
  *   Providers  - UsageCard (hosted only) · OpenRouterKeyCard · <ProvidersSettings/>
  *   Account    - read-only email + management placeholder
  *   Subscription - coming soon
@@ -25,6 +26,7 @@ import { OpenRouterKeyCard } from "./OpenRouterKeyCard";
 import { ProtectionLevelCard } from "./ProtectionLevelCard";
 import { ReasoningDefaultCard } from "./ReasoningDefaultCard";
 import { DetectionTypesCard } from "./DetectionTypesCard";
+import { ExtensionTokensCard } from "./ExtensionTokensCard";
 import { RedactionListsCard } from "./RedactionListsCard";
 import { UsageCard } from "./UsageCard";
 import { useSettings } from "./useSettings";
@@ -74,6 +76,7 @@ export function SettingsTabs() {
           <ProtectionLevelCard />
           <DetectionTypesCard />
           <RedactionListsCard />
+          <ExtensionTokensCard />
         </TabsContent>
 
         {/* Providers */}

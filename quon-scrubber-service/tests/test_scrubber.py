@@ -56,6 +56,21 @@ def test_never_redact_is_whole_value_not_substring():
     assert [d["value"] for d in out] == ["Xantana Müller"]
 
 
+def test_never_redact_keeps_the_digits_of_an_allowed_german_iban():
+    # The net reports the twenty digits alone where "DE" stands apart from them.
+    body = _det(("IBAN", "89 3704 0044 0532 0130 00"))
+    assert _apply_never_redact(body, ["DE89 3704 0044 0532 0130 00"]) == []
+    assert _apply_never_redact(body, ["de89370400440532013000"]) == []
+
+
+def test_never_redact_leaves_the_digits_of_another_iban_redacted():
+    body = _det(("IBAN", "89 3704 0044 0532 0130 00"))
+    assert _apply_never_redact(body, ["DE02 1203 0000 0000 2020 51"]) == body
+    # Twenty digits under another type are not the body of an IBAN.
+    other = _det(("OTHER", "89 3704 0044 0532 0130 00"))
+    assert _apply_never_redact(other, ["DE89 3704 0044 0532 0130 00"]) == other
+
+
 def test_never_redact_empty_list_is_noop():
     dets = _det(("PERSON", "Xantan"))
     assert _apply_never_redact(dets, []) == dets
@@ -88,6 +103,135 @@ def test_find_spans_empty_value():
     assert find_spans("anything", "   ") == []
 
 
+def test_find_spans_places_an_email_and_the_digits_glued_to_it():
+    """A detection that cannot be placed redacts nothing. The address ends at
+    its TLD, so the digit behind it is a boundary on both sides; anywhere else
+    a letter in front of a number still is not."""
+    text = "E-Mail: max.muster@example.org01701234567"
+    assert find_spans(text, "max.muster@example.org") == [(8, 30)]
+    assert find_spans(text, "01701234567") == [(30, 41)]
+    assert find_spans("Bestellung ABC01701234567", "01701234567") == []
+    assert find_spans("max@example.organic", "max@example.org") == []
+    # A rejected occurrence does not hide one that starts inside it.
+    assert find_spans("a1 1 1", "1 1") == [(3, 6)]
+    # An address a scanner spaced, as the safety net reports it.
+    spaced = "max.muster@example. org01701234567"
+    assert find_spans(spaced, "max.muster@example. org") == [(0, 23)]
+    assert find_spans(spaced, "01701234567") == [(23, 34)]
+    # With blanks in the domain, a capitalised word is a sentence, not a TLD.
+    assert find_spans("Schreib an a@b. Termin2024", "2024") == []
+    # A capital after the last lowercase letter of the TLD ends the address too.
+    glued = "E-Mail: max.muster@example.orgTel.: 0170 1234567"
+    assert find_spans(glued, "max.muster@example.org") == [(8, 30)]
+    assert find_spans("max@example.orgDE89370400440532013000", "DE89370400440532013000") == [(15, 37)]
+    assert find_spans("SusiAnna kam", "Anna") == []
+    # A TLD in capitals ends at a capitalised word, not at a word in capitals.
+    assert find_spans("x@example.ORGTel", "x@example.org") == [(0, 13)]
+    assert find_spans("x@example.ORGTEL", "x@example.org") == []
+
+
+def test_every_value_the_net_finds_behind_a_seam_can_be_placed():
+    """The net reads a copy with a blank at each seam. Each value it reports
+    has to be found again in the text as it is, or nothing is redacted."""
+    for text in (
+        "E-Mail: max.muster@example.org01701234567",
+        "max.muster@example. org01701234567 / Fax 030 1234567",
+        "max.muster @ example.org0170-1234567",
+        "Kontakt: max.muster@example.de65170839J003",
+        "info@talbach.example12345 Berlin",
+        "max@example.de01701234567anna@example.de",
+        "E-Mail: max.muster@example.orgTel.: 0170 1234567",
+        "max@example.orgDE89370400440532013000",
+        "E-MAIL: MAX.MUSTER@EXAMPLE.ORG01701234567",
+        "info@talbach.deMusterweg 5, 12345 Berlin",
+        "Fax 0911 123456info@talbachBau.deTelefon 0911 654321",
+        "Info@Talbach.deAm D\u00fcnenwald 60\n12345 Musterstadt",
+        "kontakt@Muster-GmbH.deAm Rain 3\n12345 Talbach",
+        "MAX.MUSTER@EXAMPLE.ORGAm D\u00fcnenwald 60\n12345 Musterstadt",
+        "info@talbach.de\u00d6zdemir & Partner, 0911 123456",
+    ):
+        dets = detect_safety_net(text)
+        assert dets, text
+        for d in dets:
+            assert find_spans(text, d["value"]), f"{text!r}: {d} cannot be placed"
+
+
+def test_find_spans_behind_text_without_an_address_takes_linear_time():
+    """Every occurrence behind a letter looks back for an "@". The look-back is
+    bounded by the longest address, so the cost per occurrence is constant."""
+    import time
+
+    def cost(n: int) -> float:
+        text = "a1 " * n
+        started = time.thread_time()
+        spans = find_spans(text, "1")
+        assert spans == []
+        return time.thread_time() - started
+
+    short, long = min(cost(2000) for _ in range(3)), min(cost(32000) for _ in range(3))
+    assert long / short < 64, f"{short * 1000:.1f} ms for 6,000 characters, {long * 1000:.1f} ms for 96,000"
+
+
+def test_find_spans_on_a_run_of_one_letter_takes_linear_time():
+    """A value that repeats inside the text matches at every position of a run.
+    The boundary is checked after its first character, so a candidate that
+    fails it costs one character, not the whole value."""
+    import time
+
+    def cost(n: int) -> float:
+        started = time.thread_time()
+        assert find_spans("a" * n, "a" * (n // 2)) == []
+        return time.thread_time() - started
+
+    short, long = min(cost(4000) for _ in range(3)), min(cost(64000) for _ in range(3))
+    assert long / short < 64, f"{short * 1000:.1f} ms for 4,000 characters, {long * 1000:.1f} ms for 64,000"
+
+
+def test_find_spans_behind_case_changes_without_an_address_takes_linear_time():
+    """A capital after a lowercase letter looks back for an "@" as a digit
+    behind a letter does, within the same bound."""
+    import time
+
+    def cost(n: int) -> float:
+        text = "aA " * n
+        started = time.thread_time()
+        spans = find_spans(text, "A")
+        assert spans == []
+        return time.thread_time() - started
+
+    short, long = min(cost(2000) for _ in range(3)), min(cost(32000) for _ in range(3))
+    assert long / short < 64, f"{short * 1000:.1f} ms for 6,000 characters, {long * 1000:.1f} ms for 96,000"
+
+
+def test_pension_number_and_glued_contact_redacted_end_to_end():
+    """Through the whole pipeline, without the model tier: nothing of either
+    value may reach the provider."""
+    import asyncio
+
+    for text, gone in (
+        ("vd 17.08.39 30 9111 209 65170839J003 10243 Musterbank", ["65170839J003", "170839"]),
+        ("vd 17.08.39 30 9111 209 65 170839 J 003 10243 Musterbank", ["170839 J 003"]),
+        ("E-Mail: max.muster@example.org01701234567", ["max.muster", "example.org", "1234567"]),
+        ("E-Mail anna.berg@talbach. example01761234567", ["anna.berg", "talbach", "1234567"]),
+        ("Kontakt: max.muster@example.de65170839J003", ["max.muster", "65170839J003"]),
+        ("vd 17.08.39 30 9111 209 65170839j003 10243 Musterbank", ["65170839j003"]),
+        ("vd 17.08.39 30 9111 209 65-170839-J-003 10243 Musterbank", ["170839-J-003"]),
+        ("E-Mail: max.muster@example.orgTel.: 0170 1234567", ["max.muster", "example.org", "1234567"]),
+        ("E-MAIL: MAX.MUSTER@EXAMPLE.ORG01701234567", ["MAX.MUSTER", "EXAMPLE.ORG", "1234567"]),
+        ("max@example.orgDE89370400440532013000", ["max@", "370400440532013000"]),
+        ("Fax 0911 123456info@talbachBau.deTelefon 0911 654321", ["info@", "talbachBau", "654321"]),
+        ("Info@Talbach.deAm D\u00fcnenwald 60\n12345 Musterstadt", ["Talbach", "D\u00fcnenwald", "12345"]),
+        ("MAX.MUSTER@EXAMPLE.ORGAm D\u00fcnenwald 60\n12345 Musterstadt", ["MAX.MUSTER", "D\u00fcnenwald"]),
+    ):
+        result = asyncio.run(scrub(text, ScrubOptions(language="de", use_llm=False)))
+        for value in gone:
+            assert value not in result.scrubbed, f"{text!r} -> {result.scrubbed!r}"
+    result = asyncio.run(scrub("E-Mail: max.muster@example.org01701234567", ScrubOptions(language="de")))
+    assert result.scrubbed == "E-Mail: [EMAIL][TELEFON]"
+    result = asyncio.run(scrub("E-Mail: max.muster@example.orgTel.: 0170 1234567", ScrubOptions(language="de")))
+    assert result.scrubbed == "E-Mail: [EMAIL]Tel.: [TELEFON]"
+
+
 # --- placeholder_for ------------------------------------------------------
 def test_placeholder_for_typed_and_generic():
     assert placeholder_for("PHONE", "typed") == "[TELEFON]"
@@ -114,29 +258,193 @@ def test_pseudonymize_typed_replaces_all_occurrences():
 
 
 # --- _merge / _dedup_key: format-variant collision ------------------------
-def test_merge_collapses_iban_spacing_variants_to_one_entity():
-    """Same IBAN, spaced vs unspaced (two detectors) must not become two
-    placeholders - otherwise the model sees two 'accounts'."""
-    spaced = {"type": "IBAN", "value": "DE89 3704 0044 0532 0130 00", "score": 0.9}
-    unspaced = {"type": "IBAN", "value": "DE89370400440532013000", "score": 0.8}
-    merged = _merge([spaced], [unspaced])
-    assert len(merged) == 1
-    # Higher-scoring surface form wins.
-    assert merged[0]["value"] == "DE89 3704 0044 0532 0130 00"
+_IBAN_SPACED = "DE89 3704 0044 0532 0130 00"
+_IBAN_COMPACT = "DE89370400440532013000"
+_IBAN_HYPHENATED = "DE89-3704-0044-0532-0130-00"
 
 
-def test_merge_collapses_phone_separator_variants():
-    a = {"type": "PHONE", "value": "+49 151 2345678", "score": 0.9}
-    b = {"type": "PHONE", "value": "+49-151-2345678", "score": 0.7}
-    assert len(_merge([a], [b])) == 1
+@pytest.mark.parametrize(
+    "value", [_IBAN_HYPHENATED, "GB82-WEST-1234-5698-7654-32", "DE89 3704 0044 0532 0130 00"]
+)
+def test_an_iban_with_hyphens_or_other_blanks_keeps_its_shape(value):
+    from scrubber import _drop_structurally_impossible
+
+    assert _drop_structurally_impossible([{"type": "IBAN", "value": value}]) != []
+
+
+@pytest.mark.parametrize("value", ["____________", "----------", "DE89-", "Kontonummer"])
+def test_a_value_without_the_iban_shape_is_still_dropped(value):
+    from scrubber import _drop_structurally_impossible
+
+    assert _drop_structurally_impossible([{"type": "IBAN", "value": value}]) == []
+
+
+@pytest.mark.parametrize(
+    "text,value",
+    [
+        (f"Bitte auf {_IBAN_HYPHENATED} überweisen.", _IBAN_HYPHENATED),
+        ("IBAN GB82-WEST-1234-5698-7654-32 bitte", "GB82-WEST-1234-5698-7654-32"),
+    ],
+)
+def test_scrub_redacts_an_iban_written_with_hyphens(text, value):
+    import asyncio
+
+    result = asyncio.run(
+        scrub(text, ScrubOptions(language="de", use_llm=False, placeholder_style="indexed"))
+    )
+    assert value not in result.scrubbed, result.scrubbed
+    assert "[IBAN_1]" in result.scrubbed
+
+
+def test_merge_keeps_every_spelling_of_one_iban_best_first():
+    spaced = {"type": "IBAN", "value": _IBAN_SPACED, "score": 0.8}
+    compact = {"type": "IBAN", "value": _IBAN_COMPACT, "score": 0.9}
+    merged = _merge([spaced], [compact])
+    assert [d["value"] for d in merged] == [_IBAN_COMPACT, _IBAN_SPACED]
+
+
+def test_merge_collapses_repeats_of_one_spelling():
+    a = {"type": "PHONE", "value": "+49 171 2468013", "score": 0.7}
+    b = {"type": "PHONE", "value": "+49 171 2468013", "score": 0.9}
+    assert _merge([a], [b]) == [b]
+
+
+def test_merge_keeps_order_and_scores_of_other_types():
+    first = [
+        {"type": "PERSON", "value": "Lina Okafor", "score": 0.7},
+        {"type": "EMAIL", "value": "l.okafor@example.org", "score": 1.0},
+    ]
+    second = [
+        {"type": "PERSON", "value": "lina okafor", "score": 0.9},
+        {"type": "CITY", "value": "Bremen", "score": 0.8},
+    ]
+    merged = _merge(first, second)
+    assert [(d["type"], d["value"], d["score"]) for d in merged] == [
+        ("PERSON", "lina okafor", 0.9),
+        ("EMAIL", "l.okafor@example.org", 1.0),
+        ("CITY", "Bremen", 0.8),
+    ]
+
+
+@pytest.mark.parametrize(
+    "etype,spellings",
+    [
+        ("PHONE", ["0171 2468013", "01712468013", "0171-2468013"]),
+        ("IBAN", [_IBAN_SPACED, _IBAN_COMPACT, _IBAN_HYPHENATED]),
+        ("INSURANCE_ID", ["13 020587 M 518", "13020587M518"]),
+    ],
+)
+def test_every_spelling_of_one_value_is_placed_under_one_placeholder(etype, spellings):
+    text = "Erst " + ", dann ".join(spellings) + "."
+    detected = _merge([{"type": etype, "value": spellings[0], "score": 0.9}], [
+        {"type": etype, "value": s, "score": 0.8} for s in spellings[1:]
+    ])
+    scrubbed, entities = pseudonymize(text, detected, _opts(placeholder_style="indexed"))
+    for s in spellings:
+        assert s not in scrubbed, f"{s!r} left readable: {scrubbed!r}"
+    assert len(entities) == 1
+    assert entities[0].value == spellings[0]
+    assert entities[0].spellings == spellings[1:]
+    assert scrubbed.count(entities[0].placeholder) == len(spellings)
+    assert scrubbed.endswith("_1].")
+
+
+def test_spellings_of_two_numbers_keep_their_own_placeholders_when_interleaved():
+    text = "B: 0160 9753124, A: 0171 2468013, A: 01712468013, B: 01609753124."
+    detected = [
+        {"type": "PHONE", "value": v, "score": 0.8}
+        for v in ("0160 9753124", "0171 2468013", "01712468013", "01609753124")
+    ]
+    scrubbed, entities = pseudonymize(text, detected, _opts(placeholder_style="indexed"))
+    assert scrubbed == "B: [PHONE_1], A: [PHONE_2], A: [PHONE_2], B: [PHONE_1]."
+    assert [(e.placeholder, e.value, e.spellings) for e in entities] == [
+        ("[PHONE_1]", "0160 9753124", ["01609753124"]),
+        ("[PHONE_2]", "0171 2468013", ["01712468013"]),
+    ]
+
+
+def test_a_spelling_is_reported_once_and_only_when_it_is_placed():
+    text = "Erst 0171 2468013, dann 01712468013, dann wieder 01712468013."
+    detected = [
+        {"type": "PHONE", "value": v, "score": 0.8}
+        for v in ("0171 2468013", "01712468013", "01712468013", "0171-2468013", "0171 2468013")
+    ]
+    _scrubbed, entities = pseudonymize(text, detected, _opts(placeholder_style="indexed"))
+    # "0171-2468013" is not in the text, and a repeat is no new spelling.
+    assert [(e.value, e.spellings) for e in entities] == [("0171 2468013", ["01712468013"])]
+
+
+def test_an_entity_with_one_spelling_reports_no_others():
+    _scrubbed, entities = pseudonymize(
+        "Mail an lena.krause@talbach-beispiel.de",
+        [{"type": "EMAIL", "value": "lena.krause@talbach-beispiel.de", "score": 1.0}],
+        _opts(placeholder_style="indexed"),
+    )
+    assert entities[0].spellings == []
+    assert entities[0].model_dump()["spellings"] == []
+
+
+def test_phone_claims_that_differ_in_letters_keep_their_own_placeholders():
+    text = "Blumen: 0800 FLOWERS, Pizza: 0800 PIZZAAA."
+    detected = _merge(
+        [{"type": "PHONE", "value": "0800 FLOWERS", "score": 0.9}],
+        [{"type": "PHONE", "value": "0800 PIZZAAA", "score": 0.8}],
+    )
+    scrubbed, entities = pseudonymize(text, detected, _opts(placeholder_style="indexed"))
+    assert scrubbed == "Blumen: [PHONE_1], Pizza: [PHONE_2]."
+    assert [e.value for e in entities] == ["0800 FLOWERS", "0800 PIZZAAA"]
+
+
+def test_a_spelling_is_placed_when_the_best_scored_one_is_not_in_the_text():
+    text = f"Bitte auf {_IBAN_COMPACT} überweisen."
+    detected = _merge(
+        [{"type": "IBAN", "value": _IBAN_SPACED, "score": 0.95}],
+        [{"type": "IBAN", "value": _IBAN_COMPACT, "score": 0.8}],
+    )
+    scrubbed, entities = pseudonymize(text, detected, _opts(placeholder_style="indexed"))
+    assert scrubbed == "Bitte auf [IBAN_1] überweisen."
+    assert [e.value for e in entities] == [_IBAN_COMPACT]
+
+
+@pytest.mark.parametrize(
+    "text,readable",
+    [
+        ("Ruf an: 0171 2468013, sonst 01712468013.", ["0171 2468013", "01712468013"]),
+        (f"IBAN {_IBAN_SPACED} bzw. {_IBAN_COMPACT}", [_IBAN_SPACED, _IBAN_COMPACT]),
+    ],
+)
+def test_scrub_redacts_both_spellings_the_net_finds(text, readable):
+    import asyncio
+
+    result = asyncio.run(
+        scrub(text, ScrubOptions(language="de", use_llm=False, placeholder_style="indexed"))
+    )
+    for value in readable:
+        assert value not in result.scrubbed, f"{value!r} left readable: {result.scrubbed!r}"
+    assert len(result.entities) == 1
+    assert result.scrubbed.count(result.entities[0].placeholder) == 2
 
 
 def test_dedup_key_keeps_distinct_values_separate():
     # Different IBANs / phones must never collide.
     assert _dedup_key("IBAN", "DE89 3704 00") != _dedup_key("IBAN", "DE89 3704 01")
     assert _dedup_key("PHONE", "+49 151 111") != _dedup_key("PHONE", "+49 151 222")
+    assert _dedup_key("PHONE", "0800 FLOWERS") != _dedup_key("PHONE", "0800 PIZZAAA")
+    assert _dedup_key("PHONE", "Tel. 0171 2468013") != _dedup_key("PHONE", "01712468013")
+    # Separators are cosmetic.
+    assert (
+        _dedup_key("PHONE", "+49 (171) 246-80.13")
+        == _dedup_key("PHONE", "+49/171 2468013")
+        == _dedup_key("PHONE", "+491712468013")
+    )
+    assert _dedup_key("INSURANCE_ID", "13 020587 M 518") != _dedup_key(
+        "INSURANCE_ID", "13 020587 M 519"
+    )
+    assert _dedup_key("INSURANCE_ID", "VN-12-345") != _dedup_key("INSURANCE_ID", "VN-123-45")
+    assert _dedup_key("IBAN", _IBAN_HYPHENATED) == _dedup_key("IBAN", _IBAN_SPACED)
     # Non-normalized types fall back to case-folded value.
     assert _dedup_key("PERSON", "Anna") == _dedup_key("PERSON", "anna")
+    assert _dedup_key("PERSON", "Anna Lena") != _dedup_key("PERSON", "AnnaLena")
 
 
 def test_pseudonymize_indexed_style_unique_per_value():

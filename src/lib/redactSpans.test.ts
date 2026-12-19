@@ -35,6 +35,17 @@ describe("findSpansJs matches the backend, case by case", () => {
     expect(names).toContain("umlaut BEFORE");
     expect(names).toContain("umlaut AFTER");
     expect(names).toContain("value starting with an umlaut");
+    // An address ends at its TLD, and a rejected occurrence does not hide the
+    // one that starts inside it.
+    expect(names).toContain("glued behind an email");
+    expect(names).toContain("glued behind a spaced email");
+    expect(names).toContain("inside a rejected one");
+    expect(names).toContain("astral value rejected");
+    expect(names).toContain("glued to a capitalised word");
+    expect(names).toContain("glued behind an all-caps email");
+    expect(names).toContain("capitalised value glued behind an email");
+    expect(names).toContain("umlaut capital glued behind an email");
+    expect(names).toContain("street glued behind a capitalised domain");
   });
 
   for (const c of fixture.cases) {
@@ -60,6 +71,31 @@ describe("the divergences that would otherwise be silent", () => {
     const [span] = findSpansJs(text, "Anna");
     expect(text.slice(span[0], span[1])).toBe("Anna");
   });
+
+  // Every occurrence glued to a letter looks back for an "@": a digit behind a
+  // letter, and a capital behind a lowercase letter. Unbounded, that look-back
+  // made a long document cost the square of its length. Sixteen times the text
+  // may take sixteen times as long; the square would be 256.
+  for (const [name, unit, value] of [
+    ["digits", "a1 ", "1"],
+    ["capitals", "aA ", "A"],
+  ] as const) {
+    it(`takes time in proportion to the text behind letters (${name})`, () => {
+      const cost = (n: number) => {
+        const text = unit.repeat(n);
+        let best = Infinity;
+        for (let i = 0; i < 5; i++) {
+          const started = performance.now();
+          expect(findSpansJs(text, value)).toEqual([]);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      const short = cost(4000);
+      const long = cost(64000);
+      expect(long / short).toBeLessThan(64);
+    });
+  }
 
   it("never throws on a value full of regex metacharacters", () => {
     expect(() => findSpansJs("x", "([{*+?^$|\\")).not.toThrow();

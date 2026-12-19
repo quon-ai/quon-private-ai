@@ -24,6 +24,11 @@ export default tseslint.config(
       "tests/e2e/.models/**",
       "src-tauri/target/**",
       "src-tauri/gen/**",
+      // The browser extension's builds and test output.
+      "extension/dist/**",
+      "extension/dist-test/**",
+      "extension/test-results/**",
+      "extension/playwright-report/**",
     ],
   },
   {
@@ -60,6 +65,38 @@ export default tseslint.config(
     // plugin owns hot reload there, so the fast-refresh rule has nothing to say.
     files: ["src/routes/**/*.tsx"],
     rules: { "react-refresh/only-export-components": "off" },
+  },
+  {
+    // The redaction core is imported by the browser extension, which bundles it
+    // without the app. An import of React, the app's i18n, the platform seam or
+    // the app's API client would drag the app in or break that bundle.
+    files: ["src/lib/redaction-core/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["react", "react-dom", "@/*", "../*", "lucide-react"],
+              message: "The redaction core imports only its own modules (./x).",
+            },
+          ],
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MetaProperty[meta.name='import'][property.name='meta']",
+          message: "No import.meta in the redaction core: the extension has its own build.",
+        },
+      ],
+    },
+  },
+  {
+    // Playwright fixtures hand their value on through a parameter called `use`,
+    // which the hooks rule takes for React's.
+    files: ["extension/tests/**/*.ts"],
+    rules: { "react-hooks/rules-of-hooks": "off" },
   },
   eslintPluginPrettier,
 );

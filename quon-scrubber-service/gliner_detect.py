@@ -87,6 +87,24 @@ _ALL_LABELS = list(LABEL_MAP) + list(CONTRAST_LABELS)
 
 _model: Any = None
 _lock = threading.Lock()
+# Whether the last pass in this thread scored every window. A failed pass
+# returns [] like a pass that found nothing, so the caller asks here.
+_pass = threading.local()
+
+
+def start_pass() -> None:
+    """Forget the previous pass of this thread; call before detect_gliner_with_spans."""
+    _pass.complete = None
+
+
+def pass_complete() -> bool:
+    """True when the pass since start_pass() ran the model over the whole text.
+
+    Read it in the thread that ran the pass. A pass that never reached the
+    model (replaced in a test) counts as complete only if a model is loaded.
+    """
+    complete = getattr(_pass, "complete", None)
+    return is_loaded() if complete is None else complete
 
 
 def _get_model() -> Any:
@@ -338,11 +356,13 @@ def detect_gliner(text: str) -> list[dict]:
 def _detect(text: str, raw_out: list[dict] | None) -> list[dict]:
     model = _get_model()
     if not model or not text.strip():
+        _pass.complete = bool(model) or not text.strip()
         return []
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
     try:
-        chunks = [c for _o, c in _chunks(text, settings.gliner_chunk_chars) if c.strip()]
+        windows = [(o, c) for o, c in _chunks(text, settings.gliner_chunk_chars) if c.strip()]
+        chunks = [c for _o, c in windows]
         # Score chunks CONCURRENTLY - they are independent, so this is wall clock
         # only and cannot change the result. Order is preserved so the output stays
         # deterministic (executor.map yields in submission order), which matters:
@@ -363,12 +383,17 @@ def _detect(text: str, raw_out: list[dict] | None) -> list[dict]:
                 model.predict_entities(ch, _ALL_LABELS, threshold=settings.gliner_threshold)
                 for ch in chunks
             ]
-        for ents in scored:
+        for (offset, _chunk), ents in zip(windows, scored):
             for ent in ents:
                 if raw_out is not None:
-                    raw_out.append(
-                        {"label": ent["label"], "text": ent["text"], "score": float(ent["score"])}
-                    )
+                    span = {"label": ent["label"], "text": ent["text"], "score": float(ent["score"])}
+                    # Where the model saw it, in the whole text. Detections are
+                    # keyed by value; asking what stands beside a span needs
+                    # its position. Left out when the model reports none.
+                    start, end = ent.get("start"), ent.get("end")
+                    if isinstance(start, int) and isinstance(end, int):
+                        span["start"], span["end"] = offset + start, offset + end
+                    raw_out.append(span)
                 quon_type = LABEL_MAP.get(ent["label"])
                 if quon_type is None:  # a contrast label - never emitted
                     continue
@@ -384,7 +409,9 @@ def _detect(text: str, raw_out: list[dict] | None) -> list[dict]:
                 out.append({"type": quon_type, "value": value, "score": float(ent["score"])})
     except Exception as exc:  # noqa: BLE001
         logger.warning("gliner detection failed (%s) — keeping other detectors", exc)
+        _pass.complete = False
         return []
+    _pass.complete = True
     return out
 
 

@@ -25,6 +25,25 @@ describe("buildSentText", () => {
     expect(out).toContain("[PERSON_1]");
   });
 
+  it("puts back what each place said when an item is un-redacted", () => {
+    const out = buildSentText("Ruf [PHONE_1], abends [PHONE_1].", [
+      item({
+        placeholder: "[PHONE_1]",
+        value: "0171 2468013",
+        occurrences: ["0171 2468013", "01712468013"],
+        active: false,
+      }),
+    ]);
+    expect(out).toBe("Ruf 0171 2468013, abends 01712468013.");
+  });
+
+  it("puts back the value where a place's own text is not known", () => {
+    const out = buildSentText("Ruf [PHONE_1], abends [PHONE_1].", [
+      item({ placeholder: "[PHONE_1]", value: "0171 2468013", active: false }),
+    ]);
+    expect(out).toBe("Ruf 0171 2468013, abends 0171 2468013.");
+  });
+
   it("ignores an inactive manual selection", () => {
     const out = buildSentText(base, [
       item({ placeholder: "[CRED_1]", value: "hunter2", active: false, isManual: true }),

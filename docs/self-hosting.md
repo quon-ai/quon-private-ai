@@ -111,6 +111,46 @@ relay works; the provider must offer SMTP. Password resets go the same way.
 - `ADMIN_TOKEN`: guards the `/admin/*` key-lifecycle endpoints. Set it even
   if you don't use them.
 
+## Browser extension (connect tokens)
+
+The QUON browser extension redacts what you type on other AI sites by sending
+it to your own server first. It authenticates with a connect token instead of a
+session, and it calls `POST /scrub` only: a connect token is refused on every
+other route, so it cannot read chats, memory, documents or settings.
+
+Connect tokens are off by default. To allow them:
+
+```bash
+# in your .env (the bundled compose passes it through)
+API_TOKENS_ENABLED=true
+```
+
+The extension itself is in [`extension/`](../extension/README.md): build it and
+load it unpacked.
+
+The extension expects name detection on the server (`GLINER_ENABLED=true`,
+[below](#turn-gliner-on-you-almost-certainly-want-it)). Without it, it shows
+every message for review before sending and does not accept documents.
+
+Restart the backend; `/health` then reports `"api_tokens_enabled": true` and
+Settings -> Detection shows a "Browser extension" card. There each user
+creates a key, copies it once into the extension together with the server
+address, and can revoke it at any time.
+
+The limits below are defaults. The bundled compose passes only
+`API_TOKENS_ENABLED`; to change another one, add its passthrough line too (see
+[Environment reference](#environment-reference)).
+
+- A key lives `API_TOKEN_TTL_DAYS` (180) days; a user can hold
+  `API_TOKEN_MAX_PER_USER` (10) live keys.
+- Each key runs one request at a time and at most `API_TOKEN_SCRUB_PER_MINUTE`
+  (120) a minute. A `/scrub` body over `SCRUB_MAX_BODY_BYTES` (256 KB) is
+  refused unread, a text over `MAX_TEXT_LENGTH` (50000 characters) with 413.
+- Changing or resetting the password, suspending the account and deleting it
+  all revoke the user's keys.
+- The server stores only a hash of each key. Turning `API_TOKENS_ENABLED` off
+  again stops every key at once; they work again when it is turned back on.
+
 ## Turn GLiNER on (you almost certainly want it)
 
 Detection has three in-process layers, and the third one ships **off**:

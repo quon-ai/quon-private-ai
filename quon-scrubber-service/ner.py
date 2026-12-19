@@ -20,9 +20,15 @@ from __future__ import annotations
 
 import logging
 import re
+from functools import lru_cache
 
 from config import settings
-from fallback import TITLE_PATTERN, looks_like_date
+from fallback import (
+    TITLE_PATTERN,
+    TITLE_QUALIFIER_PATTERN,
+    email_has_public_suffix,
+    looks_like_date,
+)
 from ner_gazetteer import (
     ALLERGEN_COMPONENTS,
     AMBIGUOUS_TERMS,
@@ -35,6 +41,7 @@ from ner_gazetteer import (
     NON_NAME_SUFFIXES,
     NAME_PARTICLE_PREFIXES,
     NON_NAME_TERMS,
+    PERSONAL_PRONOUNS,
     POSSESSIVE_PRONOUNS,
     STREET_SUFFIXES,
     TENTATIVE_TECH_EPONYMS,
@@ -126,6 +133,16 @@ _analyzer = None
 _init_failed = False
 
 
+def _check_emails_on_the_bundled_suffix_list(recognizers) -> None:
+    # Presidio's stock e-mail recogniser validates domains with tldextract's
+    # default extractor, which downloads the suffix list on an empty cache.
+    from presidio_analyzer.predefined_recognizers import EmailRecognizer
+
+    for recognizer in recognizers:
+        if isinstance(recognizer, EmailRecognizer):
+            recognizer.validate_result = email_has_public_suffix
+
+
 def _build_analyzer():
     """Construct the Presidio AnalyzerEngine with a de+en spaCy NLP engine.
 
@@ -175,6 +192,7 @@ def _build_analyzer():
             nlp_engine=nlp_engine,
             supported_languages=list(_SUPPORTED_LANGUAGES),
         )
+        _check_emails_on_the_bundled_suffix_list(analyzer.registry.recognizers)
     except Exception as exc:  # missing model, load failure, etc.
         logger.error(
             "Could not build the spaCy NER engine (de=%s, en=%s): %s — NER "
@@ -376,16 +394,17 @@ def _trim_person_edges(value: str) -> str:
     trim would shred those.
     """
     toks = value.split()
-
-    def _edge_junk(tok: str) -> bool:
-        t = tok.strip(".,:;!?()[]{}\"'").lower()
-        return t in EDGE_TRIM_TOKENS or not any(ch.isupper() for ch in tok)
-
-    while toks and _edge_junk(toks[0]):
+    while toks and is_edge_junk(toks[0]):
         toks.pop(0)
-    while toks and _edge_junk(toks[-1]):
+    while toks and is_edge_junk(toks[-1]):
         toks.pop()
     return " ".join(toks)
+
+
+def is_edge_junk(tok: str) -> bool:
+    """Is this token something a name neither starts nor ends with?"""
+    t = tok.strip(".,:;!?()[]{}\"'").lower()
+    return t in EDGE_TRIM_TOKENS or not any(ch.isupper() for ch in tok)
 
 
 # Characters no personal name contains. A PERSON candidate carrying one of
@@ -601,6 +620,53 @@ def is_code_identifier(text: str) -> bool:
     return True
 
 
+# An acronym glued to a noun: "AT-Mitarbeiter", "IT-Leiter", "EU-Kommissar". A
+# double name has no acronym half ("Paul-Heinz", "Müller-Lüdenscheidt").
+_ACRONYM_COMPOUND_RE = re.compile(r"^[A-ZÄÖÜ]{2,5}(?:-[A-ZÄÖÜa-zäöüß][a-zäöüß]+)+$")
+_WORD_EDGE_PUNCT = ".,:;!?()[]{}\"'„“”‚‘’«»"
+
+
+def is_acronym_compound(word: str) -> bool:
+    """Is this word an acronym and a noun joined by a hyphen?"""
+    return bool(_ACRONYM_COMPOUND_RE.match(word.strip(_WORD_EDGE_PUNCT)))
+
+
+@lru_cache(maxsize=2048)
+def _reads_as_name(word: str, lang: str) -> bool:
+    """Does the tagger, shown the word alone, call it a name? No answer: yes."""
+    nlp = _get_nlp(lang)
+    if nlp is None:
+        return True
+    try:
+        doc = nlp(word)
+    except Exception:  # noqa: BLE001 - a guard must never break the scrub
+        return True
+    return any(t.pos_ in _NAME_POS or t.ent_type_ in _SPACY_PERSON_LABELS for t in doc)
+
+
+def _unknown_words(value: str, tokens) -> bool:
+    """Does the span hold a word the vocabulary lacks, as a rare name would be?
+
+    A hyphen compound is out of vocabulary by construction, so for an acronym
+    compound the tagger not knowing it says nothing: "AT-Mitarbeiter" is no
+    rarer a word than "Mitarbeiter". That holds while its last part is a
+    common noun; "AB-Müller" ends in a name and counts as unknown.
+    """
+    lang = tokens[0].doc.lang_ if tokens else ""
+    compounds = [
+        w
+        for w in value.split()
+        if is_acronym_compound(w)
+        and not _reads_as_name(w.strip(_WORD_EDGE_PUNCT).rsplit("-", 1)[-1], lang)
+    ]
+    return any(
+        t.is_oov
+        and any(c.isalpha() for c in t.text)
+        and not any(t.text in w for w in compounds)
+        for t in tokens
+    )
+
+
 def document_is_mixed_case(text: str) -> bool:
     """Does this document distinguish case at all?
 
@@ -675,6 +741,8 @@ def strip_leading_common_nouns(value: str, start: int, doc) -> str:
 # An honorific token directly before a span ("Frau", "Dr.", "Herr") - same
 # vocabulary as the regex net and GLiNER's title strip, so they cannot drift.
 _TITLE_BEFORE_RE = re.compile(rf"^{TITLE_PATTERN}$")
+#: The same vocabulary for text typed without capitals ("herr", "dr.").
+_TITLE_WORD_RE = re.compile(rf"^{TITLE_PATTERN}$", re.IGNORECASE)
 
 #: spaCy NER labels that mean "the second model reads this span as a person".
 _SPACY_PERSON_LABELS = frozenset({"PER", "PERSON"})
@@ -776,13 +844,18 @@ def zero_shot_person_ok(
       keep  - any PROPN token          (the tagger recognises a name)
       keep  - any OOV token with letters (the tagger recognises nothing - names
               are exactly the words a vocabulary lacks; hyphen-safe on purpose,
-              "Paul-Heinz" is one OOV token and `is_alpha` would exclude it)
+              "Paul-Heinz" is one OOV token and `is_alpha` would exclude it.
+              Not an acronym compound: "AT-Mitarbeiter" is unknown only
+              because of its hyphen)
       drop  - any PRON token           ("du", "ihr" - never identifiers)
       drop  - a NOUN carrying a `det`  ("Der Notar", "dem Käufer", "meiner
               child in the parse         Mutter", "Die verbleibenden
                                          Gesellschafter" - German role nouns
               take an article; names do not. The det child is found through the
-              PARSE, so it works when the article sits outside GLiNER's span.)
+              PARSE, so it works when the article sits outside GLiNER's span.
+              Not applied to two or more lowercase words, titles aside,
+              that GLiNER scores at gliner_common_noun_max_score or above, in
+              text with no casing to read: "ein gewisser wolf sommer".)
       keep  - everything else          (fail-open: "Kriemhild Lindner" - two
               in-vocabulary NOUNs, no article - stays redacted)
     """
@@ -819,7 +892,7 @@ def zero_shot_person_ok(
     # rescues are what stop that being read as "not a name".
     if any(t.pos_ in _NAME_POS for t in tokens):
         return True
-    if any(t.is_oov and any(c.isalpha() for c in t.text) for t in tokens):
+    if _unknown_words(value, tokens):
         return True
     if any(t.pos_ == "PRON" for t in tokens):
         return False
@@ -845,6 +918,23 @@ def zero_shot_person_ok(
     # document_is_mixed_case, and note it fails open on short text.
     if mixed_case and not any(t.text[:1].isupper() for t in tokens):
         return False
+    # The article rule below reads the tagger, and the tagger reads capitals.
+    # In text typed without them a name is tagged like any noun: "ein gewisser
+    # wolf sommer" parses as two common nouns under an article. There the
+    # article proves nothing, so two or more words the model is this sure of
+    # stay: a given name and a surname, where a role noun stands alone. A span
+    # that opens with an adjective is still a noun phrase ("neuen chef", "new
+    # manager"), and a title is not one of the two words ("herr doktor"). The
+    # bar is the one the common-noun guard already yields to.
+    typed_lowercase = (
+        settings.gliner_lowercase_names
+        and not mixed_case
+        and score is not None
+        and score >= settings.gliner_common_noun_max_score
+        and sum(1 for w in value.split() if not _TITLE_WORD_RE.match(w)) >= 2
+        and not any(ch.isupper() for ch in value)
+        and tokens[0].pos_ != "ADJ"
+    )
     for t in tokens:
         if t.pos_ in ("NOUN", "ADJ", "DET"):
             if t.pos_ == "DET":
@@ -853,9 +943,128 @@ def zero_shot_person_ok(
             # labels, where an article attaches as "nk", not UD's "det" - 
             # checked on the live sentence ("Dem Käufer wird ... erteilt":
             # Käufer's child Dem is DET/nk). POS is scheme-independent.
-            if any(ch.pos_ == "DET" for ch in t.children):
+            if not typed_lowercase and any(ch.pos_ == "DET" for ch in t.children):
                 return False
     return True
+
+
+#: A title directly in front of a value, academic qualifiers included ("Dr. med.
+#: Weber"), and the inflected "Herrn" the net's own pattern does not carry.
+_TITLE_AHEAD_RE = re.compile(
+    rf"(?<![^\W\d_])(?:Herrn|{TITLE_PATTERN})(?:[ \t]+{TITLE_QUALIFIER_PATTERN})*[ \t]*$",
+    re.IGNORECASE,
+)
+#: A form label that says a name follows: "Name:", "Vorname:", "Surname:".
+_NAME_LABEL_AHEAD_RE = re.compile(r"(?<![^\W\d_])[^\W\d_]*name[ \t]*:[ \t]*$", re.IGNORECASE)
+_OPENING_PUNCT = "\"'„“”‚‘’«»(["
+
+
+def _is_determiner(token) -> bool:
+    """An article, demonstrative or possessive: "der", "eines", "the", "my".
+
+    A function word of the document's language, which is what is_stop says:
+    the tagger also guesses DET for a foreign word it has never seen.
+    """
+    return token.is_stop and (token.pos_ == "DET" or "Yes" in token.morph.get("Poss"))
+
+
+def _own_determiner(doc, span):
+    """The article or possessive directly before ``span`` that belongs to it.
+
+    By the parse, not by position alone: in "the Mellor case" the article
+    stands before the name and belongs to "case".
+    """
+    i = span.start - 1
+    hops = 0
+    while i >= 0 and doc[i].text in _OPENING_PUNCT and hops < 2:
+        i -= 1
+        hops += 1
+    if i < 0:
+        return None
+    prev = doc[i]
+    if "\n" in doc.text[prev.idx:span.start_char] or not _is_determiner(prev):
+        return None
+    # English puts a possessive before a first name ("my Grace") and writes a
+    # role noun behind one in lowercase; German capitalises both.
+    if doc.lang_ == "en" and prev.pos_ != "DET":
+        return None
+    return prev if span.start <= prev.head.i < span.end else None
+
+
+def noun_phrase_reason(
+    value: str,
+    spans: list[tuple[int, int]],
+    text: str,
+    doc,
+    mixed_case: bool = True,
+    in_longer_name: bool = False,
+) -> str | None:
+    """Why a PERSON claim is a pronoun or a noun phrase and no name, or None.
+
+    For every PERSON claim, whichever detector made it. ``spans`` are the
+    places the value would be replaced. Three findings:
+
+      pronoun     the whole value is a subject pronoun ("he", "wir", "You")
+      determiner  the value opens with an article or possessive ("The
+                  applicant", "Your Honour")
+      article     an article or possessive stands directly before the value
+                  and belongs to it, at one place or more ("der
+                  AT-Mitarbeiter", "the Registrar", "den Antragsteller")
+
+    A name survives on evidence at any place it occurs: a title or a name
+    label in front ("Mr Mellor", "Name: Koch"), a longer PERSON claim that
+    contains it ("Thomas Fischer" for "Fischer", passed in by the caller),
+    spaCy's NER reading it as a person, a word the vocabulary lacks, and in
+    German a PROPN tag. The English tagger gives PROPN to every capitalised
+    word, the German one has to know the word, so only there the tag means
+    "name": "der Max" and "die Julia" stay. In English a plural proper noun
+    stays, because that is how a family is named: "the Smiths". A pronoun is
+    kept by a title or label alone ("Dr. He").
+
+    The two grammar findings read the tagger, and the tagger reads capitals.
+    A lowercase value in text without casing is left to zero_shot_person_ok.
+    No doc or no resolvable place: no finding.
+    """
+    low = value.strip().lower()
+    if not low:
+        return None
+    titled = any(
+        _TITLE_AHEAD_RE.search(ahead) or _NAME_LABEL_AHEAD_RE.search(ahead)
+        for ahead in (text[max(0, s - 24):s] for s, _ in spans)
+    )
+    if low in PERSONAL_PRONOUNS:
+        return None if titled else "pronoun"
+    if titled or in_longer_name or doc is None:
+        return None
+    if not mixed_case and not any(ch.isupper() for ch in value):
+        return None
+    finding = None
+    try:
+        german = doc.lang_ == "de"
+        for s, e in spans:
+            span = doc.char_span(s, e, alignment_mode="expand")
+            if span is None:
+                continue
+            tokens = [t for t in span if not t.is_punct and not t.is_space]
+            if not tokens:
+                continue
+            if (
+                any(t.ent_type_ in _SPACY_PERSON_LABELS for t in tokens)
+                or (german and any(t.pos_ in _NAME_POS for t in tokens))
+                or (not german and any(t.tag_ == "NNPS" for t in tokens))
+                or _unknown_words(value, tokens)
+            ):
+                return None
+            # The article has to stand before the value as it was claimed:
+            # "the price" says nothing about a "Price" found elsewhere.
+            if finding is None and text[s:e] == value.strip():
+                if _is_determiner(tokens[0]):
+                    finding = "determiner"
+                elif _own_determiner(doc, span) is not None:
+                    finding = "article"
+    except Exception:  # noqa: BLE001 - a guard must never break the scrub
+        return None
+    return finding
 
 
 def pos_doc(text: str, language: str):

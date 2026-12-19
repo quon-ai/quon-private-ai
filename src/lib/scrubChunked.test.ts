@@ -83,6 +83,36 @@ describe("mergeScrubPieces (value-aware placeholder namespace)", () => {
     const merged = mergeScrubPieces([a, b]);
     expect(merged.scrubbed).toBe("[PERSON_1] IBAN [IBAN_1][PERSON_2] IBAN [IBAN_2]");
   });
+
+  it("keeps every spelling a piece reports on the merged entity", () => {
+    const a = res("Tel [PHONE_1], [PHONE_1].", [
+      { ...ent("PHONE", "0171 2468013", "[PHONE_1]"), spellings: ["01712468013"] },
+    ]);
+    const b = res("Auch [PHONE_1].", [
+      { ...ent("PHONE", "0171 2468013", "[PHONE_1]"), spellings: ["0171-2468013"] },
+    ]);
+    const merged = mergeScrubPieces([a, b]);
+    expect(merged.scrubbed).toBe("Tel [PHONE_1], [PHONE_1].Auch [PHONE_1].");
+    expect(merged.entities).toEqual([
+      { ...ent("PHONE", "0171 2468013", "[PHONE_1]"), spellings: ["01712468013", "0171-2468013"] },
+    ]);
+  });
+
+  it("joins a piece to the entity whose spelling it reported as its value", () => {
+    const a = res("Tel [PHONE_1], [PHONE_1].", [
+      { ...ent("PHONE", "0171 2468013", "[PHONE_1]"), spellings: ["01712468013"] },
+    ]);
+    const b = res("Fax [PHONE_1], Tel [PHONE_2].", [
+      ent("PHONE", "030 1234567", "[PHONE_1]"),
+      ent("PHONE", "01712468013", "[PHONE_2]"),
+    ]);
+    const merged = mergeScrubPieces([a, b]);
+    expect(merged.scrubbed).toBe("Tel [PHONE_1], [PHONE_1].Fax [PHONE_2], Tel [PHONE_1].");
+    expect(merged.entities.map((e) => [e.placeholder, e.value, e.spellings])).toEqual([
+      ["[PHONE_1]", "0171 2468013", ["01712468013"]],
+      ["[PHONE_2]", "030 1234567", undefined],
+    ]);
+  });
 });
 
 describe("scrubLarge", () => {

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture chat (ChatGPT shape)</title>
+    <style>
+      body { font: 15px system-ui; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+      #messages { flex: 1; overflow: auto; padding: 16px; }
+      [data-message-author-role] { margin: 8px 0; white-space: pre-wrap; }
+      form { border: 1px solid #ccc; border-radius: 24px; margin: 12px; padding: 8px 12px; }
+      #tiles { display: flex; gap: 6px; }
+      .tile { border: 1px solid #999; padding: 2px 6px; border-radius: 6px; }
+      .ProseMirror { outline: none; min-height: 24px; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <nav><button type="button" id="new-chat">Neuer Chat</button></nav>
+    <main id="messages"></main>
+    <!-- As on chatgpt.com (checked 2026-12-14): no ids or test ids on the
+         composer, the send button or the tiles; the send button only exists
+         while there is something to send. -->
+    <form class="relative flex flex-col gap-2" data-composer-placement="home" data-chatgpt-composer="">
+      <div id="tiles"></div>
+      <div class="grow">
+        <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="ChatGPT fragen" data-composer-markdown=""></div>
+      </div>
+      <input type="file" accept="image/*" class="hidden" />
+      <input type="file" accept="image/*,video/*" multiple class="hidden" />
+      <input type="file" accept="image/*" multiple class="hidden" />
+      <input type="file" id="_r_10_" class="hidden" aria-label="Dateien anhängen" multiple />
+      <span class="trailing">
+        <button type="button" aria-label="Dateien und mehr hinzufügen" data-composer-navigation-target="add-context">+</button>
+        <button type="button" aria-label="Diktieren" data-dictation-button="idle">🎙</button>
+      </span>
+    </form>
+    <script src="/gpt-app.js"></script>
+  </body>
+</html>

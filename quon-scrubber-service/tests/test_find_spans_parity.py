@@ -41,6 +41,15 @@ def test_fixture_exists_and_has_the_biting_cases() -> None:
     names = " ".join(c["name"] for c in cases)
     assert "umlaut" in names
     assert "underscore" in names
+    assert "glued behind an email" in names
+    assert "glued behind a spaced email" in names
+    assert "inside a rejected one" in names
+    assert "astral value rejected" in names
+    assert "glued to a capitalised word" in names
+    assert "glued behind an all-caps email" in names
+    assert "capitalised value glued behind an email" in names
+    assert "umlaut capital glued behind an email" in names
+    assert "street glued behind a capitalised domain" in names
 
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])

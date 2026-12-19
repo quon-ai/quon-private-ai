@@ -59,42 +59,8 @@ export const DEFAULT_CHAT_MODEL = "~anthropic/claude-sonnet-latest";
 export type Language = "auto" | "de" | "en";
 export type PlaceholderStyle = "typed" | "generic" | "indexed";
 
-/** Matches canonical indexed placeholders like [PERSON_1], [EMAIL_2], [AMOUNT_3]. */
-export const PLACEHOLDER_RE = /\[[A-Z]+_\d+\]/g;
-
-/**
- * Tolerant matcher used only for re-hydration. A model echoing a placeholder back
- * sometimes lightly mutates it - case drift (`[Person_1]`), separator drift
- * (`[PERSON-1]`, `[PERSON 1]`) or inner padding (`[ PERSON_1 ]`). We still want to
- * restore those. (Markdown-bold `**[PERSON_1]**` already matches - the `**` sit
- * outside the brackets.)
- *
- * The SECOND alternative matches a BRACKET-LESS uppercase token (`PERSON_1`): the
- * model regularly drops the brackets when forming a possessive/genitive
- * (`PERSON_1s Bedürfnisse`) or otherwise inlining the token - a real reported bug
- * where the answer showed a raw `PERSON_1` instead of the name. This is safe
- * because a bare match with no matching map entry is a no-op (returns the token
- * unchanged), so ordinary uppercase_number tokens in text are never altered.
- * Each match is normalized back to the canonical `[TYPE_N]` key before lookup.
- */
-const PLACEHOLDER_RE_TOLERANT = /\[\s*([A-Za-z]+)[\s_-]+(\d+)\s*\]|\b([A-Z]{2,})_(\d+)/g;
-
-/**
- * Replace every indexed placeholder using `map` in a single pass (no cascade).
- * Tolerant of light model mutations of the token; a token with no matching map
- * entry is left exactly as-is (never turned into a half-rendered placeholder).
- */
-export function applyPlaceholders(text: string, map: Record<string, string>): string {
-  return text.replace(
-    PLACEHOLDER_RE_TOLERANT,
-    (token, bType: string, bIdx: string, uType: string, uIdx: string) => {
-      const type = bType ?? uType;
-      const index = bIdx ?? uIdx;
-      const canonical = `[${type.toUpperCase()}_${index}]`;
-      return map[canonical] ?? map[token] ?? token;
-    },
-  );
-}
+// Placeholder matching and re-hydration live in the redaction core.
+export { PLACEHOLDER_RE, applyPlaceholders } from "./redaction-core/placeholders";
 
 export interface ScrubOptions {
   language?: Language;
@@ -136,6 +102,23 @@ export interface Entity {
   value: string;
   placeholder: string;
   confidence: number;
+  /** The other spellings placed under this placeholder ("01712468013" beside
+   *  "0171 2468013"). Re-hydration uses `value`; marking uses all of them. */
+  spellings?: string[];
+}
+
+/** Every spelling of an entity that was redacted, `value` first, case-insensitive
+ *  repeats dropped. */
+export function entitySpellings(e: Pick<Entity, "value" | "spellings">): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of [e.value, ...(e.spellings ?? [])]) {
+    const key = v.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(v);
+  }
+  return out;
 }
 
 export interface ScrubMetadata {

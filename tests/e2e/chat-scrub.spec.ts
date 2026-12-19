@@ -43,3 +43,39 @@ test("PII never leaves the device in clear; the answer re-hydrates locally", asy
   // decides when to actually search; only the scrubbed text is ever used).
   expect(outgoing).toContain('"web_search":true');
 });
+
+test("every spelling of a number is redacted and marked in the sent message", async ({ page }) => {
+  let outgoing = "";
+  await page.route("**/chat/stream", async (route) => {
+    outgoing = route.request().postData() ?? "";
+    const sse =
+      `data: ${JSON.stringify({ delta: "Notiert." })}\n\n` +
+      `data: ${JSON.stringify({ done: true })}\n\n`;
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: sse,
+    });
+  });
+
+  await login(page, sharedCreds());
+  await openChat(page);
+
+  const digits = String(Date.now()).slice(-7);
+  const spaced = `0171 ${digits}`;
+  const compact = `0171${digits}`;
+  await page
+    .getByPlaceholder("Ask anything, keep your data personal")
+    .fill(`Ruf mich unter ${spaced} an, abends unter ${compact}.`);
+  await clickSend(page);
+  await expect(page.getByText("Notiert.")).toBeVisible({ timeout: 20_000 });
+
+  // One placeholder for both spellings, and neither went over the wire.
+  expect(outgoing.match(/\[PHONE_1\]/g)).toHaveLength(2);
+  expect(outgoing).not.toContain(digits);
+
+  // The sent message shows both spellings as redacted, not just the reported one.
+  const marked = page.locator("span[class*='ring-quon-yellow']");
+  await expect(marked.filter({ hasText: spaced })).toBeVisible();
+  await expect(marked.filter({ hasText: compact })).toBeVisible();
+});

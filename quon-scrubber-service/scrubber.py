@@ -7,6 +7,7 @@ used *only* for deterministic, position-based replacement (no detection).
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import re
 import unicodedata
@@ -137,6 +138,34 @@ _ENGLISH_HINTS = re.compile(
 )
 
 
+#: When an umlaut stops deciding the language: the English function words a
+#: text needs, and how many times they must outnumber its umlauts and its
+#: German function words. English judgments that name a German or Turkish
+#: judge: 122 to 553 such words, at most 19 umlauts, at most one German word.
+#: A short English sentence with one German name stays German, and so does
+#: English text with a German sentence in it, whose names the English model
+#: would miss.
+_ENGLISH_PROSE_MIN_HINTS = 20
+_ENGLISH_PER_UMLAUT = 5
+_ENGLISH_PER_GERMAN_HINT = 20
+
+#: QUON's own placeholders as they stand in a text that was scrubbed before:
+#: "[PERSON]", "[BETRAG]", "[PERSON_2]".
+_PLACEHOLDER_RE = re.compile(
+    r"\[(?:"
+    + "|".join(
+        sorted(
+            {re.escape(p.strip("[]")) for p in PLACEHOLDERS.values()}
+            | {re.escape(label) for label in INDEXED_LABELS.values()}
+            | {"PII"},
+            key=len,
+            reverse=True,
+        )
+    )
+    + r")(?:_\d+)?\]"
+)
+
+
 def placeholder_for(entity_type: str, style: str) -> str:
     if style == "generic":
         return _GENERIC_PLACEHOLDER
@@ -155,10 +184,19 @@ def detect_language(text: str, hint: str | None = None) -> str:
     correct model). Whenever the text itself carries any signal (umlauts or
     hint-word hits), the hint is ignored entirely.
     """
-    if _UMLAUTS.search(text):
+    umlauts = len(_UMLAUTS.findall(text))
+    en = len(_ENGLISH_HINTS.findall(text))
+    if umlauts and en < _ENGLISH_PROSE_MIN_HINTS:
         return "de"
     de = len(_GERMAN_HINTS.findall(text))
-    en = len(_ENGLISH_HINTS.findall(text))
+    if umlauts:
+        # An umlaut settles it, unless the text is English prose that names
+        # someone: a judgment with "Ms Brühl" at the bar has hundreds of
+        # English function words and no German one. Routed to the German
+        # tagger, "he" and "the applicant" come back as proper nouns and every
+        # grammar guard on PERSON lets them through.
+        english_prose = en >= _ENGLISH_PER_UMLAUT * umlauts and en >= _ENGLISH_PER_GERMAN_HINT * de
+        return "en" if english_prose else "de"
     if de == 0 and en == 0:
         # Neutral / non-prose input: trust the client's locale if given.
         return hint if hint in ("de", "en") else "en"
@@ -169,10 +207,11 @@ def _dedup_key(entity_type: str, value: str) -> str:
     """Normalized key so the same entity printed in different surface forms
     collapses to one placeholder.
 
-    Only the merge KEY is normalized; the raw ``value`` is preserved for
-    redaction, so every surface form is still found and removed from the text.
-    Distinct entities always differ in their significant characters, so this can
-    only ever merge true duplicates - it never conflates two different values.
+    Only the KEY is normalized. :func:`_merge` keeps every spelling that shares
+    a key, and :func:`pseudonymize` places each one under the key's placeholder,
+    because placement looks a value up by its exact text. Distinct entities
+    always differ in their significant characters, so this can only ever merge
+    true duplicates - it never conflates two different values.
 
     Motivating case: an IBAN printed spaced (``DE89 3704 ...``) by one detector and
     unspaced (``DE89370400...``) by another would otherwise get ``[IBAN_1]`` and
@@ -181,30 +220,50 @@ def _dedup_key(entity_type: str, value: str) -> str:
     """
     v = value.strip().lower()
     if entity_type == "IBAN":
-        return "".join(v.split())  # inter-group spacing in an IBAN is cosmetic
+        # Blanks and hyphens between the groups are cosmetic.
+        return _IBAN_SEPARATOR_RE.sub("", v)
+    if entity_type == "INSURANCE_ID":
+        # Blanks between the groups of a KVNR or a pension insurance number
+        # ("13 020587 M 518") are cosmetic; a hyphen in a labelled number is not.
+        return "".join(v.split())
     if entity_type == "PHONE":
-        # Drop cosmetic separators (spaces, hyphens, parens, dots); keep digits
-        # and a leading +. Conservative: national vs international forms of one
-        # number still differ (unchanged behaviour), but no two *different*
-        # numbers can collide.
-        return re.sub(r"[^\d+]", "", v)
+        # Drop cosmetic separators (spaces, hyphens, slashes, parens, dots);
+        # keep digits, letters and a leading +. National and international forms
+        # of one number still differ, and so do "0800 FLOWERS" and "0800 PIZZA":
+        # spellings of one key share a placeholder, and the answer brings back
+        # one of them.
+        return re.sub(r"[^\w+]|_", "", v)
     return v
 
 
 def _merge(primary: list[dict], secondary: list[dict]) -> list[dict]:
-    """Merge two ``{type, value, score}`` lists, de-duplicating by normalized
-    (type, value) - see :func:`_dedup_key`.
+    """Merge two ``{type, value, score}`` lists of detections.
 
-    On a duplicate the higher-scoring entry wins. Used to combine the
-    deterministic safety-net detections with the LLM's output.
+    Entries whose (type, :func:`_dedup_key`) agree are one entity. Its
+    highest-scoring entry comes first and its other spellings follow, because
+    placement searches by exact value: a spelling left out here stays readable
+    ("0170 1234567" redacted, "01701234567" beside it not). Repeats of one
+    spelling, case aside, collapse to the higher-scoring entry.
     """
-    merged: dict[tuple[str, str], dict] = {}
+    groups: dict[tuple[str, str], dict[str, dict]] = {}
     for item in (*primary, *secondary):
         key = (item["type"], _dedup_key(item["type"], item["value"]))
-        existing = merged.get(key)
-        if existing is None or float(item.get("score", 0)) > float(existing.get("score", 0)):
-            merged[key] = item
-    return list(merged.values())
+        spellings = groups.setdefault(key, {})
+        spelling = item["value"].strip().lower()
+        existing = spellings.get(spelling)
+        if existing is None or _score(item) > _score(existing):
+            spellings[spelling] = item
+    merged: list[dict] = []
+    for spellings in groups.values():
+        entries = list(spellings.values())
+        best = max(entries, key=_score)  # the first of equals
+        merged.append(best)
+        merged.extend(e for e in entries if e is not best)
+    return merged
+
+
+def _score(item: dict) -> float:
+    return float(item.get("score", 0))
 
 
 def _normalize_value(value: str) -> str:
@@ -215,28 +274,144 @@ def _normalize_value(value: str) -> str:
     return value
 
 
+# E-mail addresses as the safety net reads them: a scanner may put blanks
+# around the "@" and the dots ("info@firma. de"), and then the TLD has to be
+# lowercase, or "a@b. Termin" would end in a TLD.
+#: An e-mail value that ends in a top-level domain.
+_ENDS_IN_TLD_RE = re.compile(r"@[^@\n]*\.[^\S\n]*[^\W\d_]{2,}\Z")
+#: The domain of an e-mail address, from its "@" to the end of its TLD.
+_ADDRESS_DOMAIN_RE = re.compile(
+    r"@[^\S\n]*[\w-]+(?:[^\S\n]*\.[^\S\n]*[\w-]+)*[^\S\n]*\.[^\S\n]*([^\W\d_]{2,})"
+)
+_SPACED_TLD_RE = re.compile(r"[a-z]{2,24}")
+_BLANK_RE = re.compile(r"\s")
+#: The longest e-mail address there is (RFC 5321).
+_EMAIL_LOOKBACK = 254
+_WORD_CHAR_RE = re.compile(r"\w")
+#: Where an address may end: before no letter, before a capital that follows a
+#: lowercase letter, or before a capitalised word that follows a capital.
+#: Case-sensitive inside a case-insensitive pattern.
+_TLD_END = (
+    r"(?:(?![^\W\d])|(?-i:(?<=[a-z])(?=[A-ZÄÖÜ]))|(?-i:(?<=[A-Z])(?=[A-ZÄÖÜ][a-zäöüß])))"
+)
+#: The same three places, seen from the value's first character, one position on.
+_OUTSIDE_A_WORD = r"(?<!\w(?s:.))"
+_AT_A_CASE_CHANGE = (
+    rf"(?:{_OUTSIDE_A_WORD}|(?-i:(?<=[a-z][A-ZÄÖÜ]))|(?-i:(?<=[A-Z][A-ZÄÖÜ])(?=[a-zäöüß])))"
+)
+
+
+def _with_start_boundary(value: str, case_change: bool) -> str:
+    """The escaped value, allowed to start only outside a word, or with
+    ``case_change`` also where an address may end.
+
+    The boundary is a lookbehind behind the value's first character, not in
+    front of it: there the search would test it at every position of the text,
+    and most of them follow a letter. Behind the whole value it would match the
+    whole value first at every candidate, the square of the length on a run.
+    """
+    boundary = _AT_A_CASE_CHANGE if case_change else _OUTSIDE_A_WORD
+    return re.escape(value[0]) + boundary + re.escape(value[1:])
+
+
+def _address_ends_at(text: str, at: int) -> bool:
+    """True if an e-mail address ends with its TLD right in front of ``at``.
+
+    A domain holds no "@", so the last one in front of ``at`` is the only one
+    that can open it.
+    """
+    sign = text.rfind("@", max(0, at - _EMAIL_LOOKBACK), at)
+    if sign < 0:
+        return False
+    m = _ADDRESS_DOMAIN_RE.fullmatch(text, sign, at)
+    if m is None:
+        return False
+    return not _BLANK_RE.search(m.group(0)) or _SPACED_TLD_RE.fullmatch(m.group(1)) is not None
+
+
 def find_spans(text: str, value: str) -> list[tuple[int, int]]:
     """All case-insensitive occurrences of ``value`` in ``text``.
 
     Word boundaries are required only where ``value`` begins/ends with a word
     character, so emails, IBANs and ``+49...`` phone numbers still match while
     ``Marco`` does not match inside ``marco_abenteuer``.
+
+    One exception: an e-mail address ends at its TLD. Text extraction glues the
+    next field onto an address without a space ("max@example.org01701234567",
+    "info@talbach.deTelefon"). So an address may be followed directly by a digit,
+    by a capital after a lowercase letter, or by a capitalised word after a
+    capital, and a value may stand directly behind an address where it starts
+    the same way. Mirrored in ``src/lib/redactSpans.ts``.
     """
     value = _normalize_value(value)
     if not value:
         return []
 
     pattern = re.escape(value)
+    # Without an "@" in the text no address ends anywhere, and a value never
+    # stands glued behind one.
+    behind_an_address = value[0].isalnum() and "@" in text
     if value[0].isalnum() or value[0] == "_":
-        pattern = r"(?<!\w)" + pattern
+        if not behind_an_address:
+            pattern = _with_start_boundary(value, case_change=False)
+        elif re.match(r"\d", value) is None:
+            pattern = _with_start_boundary(value, case_change=value[0].isalpha())
     if value[-1].isalnum() or value[-1] == "_":
-        pattern = pattern + r"(?!\w)"
+        pattern += _TLD_END if _ENDS_IN_TLD_RE.search(value) else r"(?!\w)"
 
     try:
         regex = re.compile(pattern, re.IGNORECASE | re.UNICODE)
     except re.error:
         return []
-    return [(m.start(), m.end()) for m in regex.finditer(text)]
+    if not behind_an_address:
+        return [(m.start(), m.end()) for m in regex.finditer(text)]
+
+    # Behind a word character, an occurrence counts only where an address ends,
+    # which the pattern cannot see. A rejected occurrence moves the search on by
+    # one character, as the pattern would have: an occurrence that starts inside
+    # it may still be valid.
+    spans: list[tuple[int, int]] = []
+    at = 0
+    while True:
+        for m in regex.finditer(text, at):
+            start = m.start()
+            if start and _WORD_CHAR_RE.match(text, start - 1) and not _address_ends_at(text, start):
+                at = start + 1
+                break
+            spans.append((start, m.end()))
+        else:
+            return spans
+
+
+def _whole_word_pattern(value: str) -> str:
+    """``value`` as a pattern that does not match inside a longer word."""
+    pattern = re.escape(value)
+    if value[0].isalnum() or value[0] == "_":
+        pattern = r"(?<!\w)" + pattern
+    if value[-1].isalnum() or value[-1] == "_":
+        pattern = pattern + r"(?!\w)"
+    return pattern
+
+
+def _outside_placeholders(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The spans that do not lie inside a placeholder already in the text.
+
+    A placeholder holds no personal data, and a replacement inside it leaves
+    "[[PERSON]]", which the client can no longer map back.
+    """
+    if not spans or "[" not in text:
+        return spans
+    holes = [(m.start(), m.end()) for m in _PLACEHOLDER_RE.finditer(text)]
+    if not holes:
+        return spans
+    starts = [a for a, _ in holes]
+    kept = []
+    for s, e in spans:
+        i = bisect.bisect_right(starts, s) - 1
+        if i >= 0 and e <= holes[i][1]:
+            continue
+        kept.append((s, e))
+    return kept
 
 
 def pseudonymize(
@@ -254,7 +429,10 @@ def pseudonymize(
     report: dict[tuple[str, str], Entity] = {}
     style = options.placeholder_style
     label_counter: dict[str, int] = {}
-    # (type, value_lower) -> (placeholder, presidio entity_type used as op key)
+    # (type, dedup key) -> (placeholder, presidio entity_type used as op key).
+    # Every spelling of one entity shares the placeholder and the report entry:
+    # the client maps a placeholder to one value, for re-hydration and when it
+    # joins the pieces of a chunked scrub.
     assigned: dict[tuple[str, str], tuple[str, str]] = {}
 
     for item in detected:
@@ -262,7 +440,7 @@ def pseudonymize(
         value = _normalize_value(item["value"])
         if not value:
             continue
-        spans = find_spans(text, value)
+        spans = _outside_placeholders(text, find_spans(text, value))
         if not spans:
             continue
 
@@ -270,7 +448,7 @@ def pseudonymize(
         # it was never about the LLM - it is the score a detection gets when
         # its source did not provide one.
         score = float(item.get("score", 0.8))
-        key = (etype, value.lower())
+        key = (etype, _dedup_key(etype, value))
 
         if key not in assigned:
             if style == "indexed":
@@ -291,13 +469,16 @@ def pseudonymize(
         for start, end in spans:
             results.append(RecognizerResult(entity_type=op_type, start=start, end=end, score=score))
 
-        if key not in report:
+        entry = report.get(key)
+        if entry is None:
             report[key] = Entity(
                 type=etype,
                 value=value,
                 placeholder=placeholder,
                 confidence=round(score, 2),
             )
+        elif value.lower() not in {v.lower() for v in (entry.value, *entry.spellings)}:
+            entry.spellings.append(value)
 
     entities = list(report.values())
     if not results:
@@ -452,6 +633,20 @@ def _is_identifier_shaped(value: str) -> bool:
 # fail closed on OCR-damaged real values - and an IBAN the scanner mangled is
 # still an IBAN that must not leak. Structure, not arithmetic.
 _IBAN_SHAPE_RE = re.compile(r"^[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{6,}$")
+# Two more shapes the net emits: an IBAN with a masked part, which keeps some
+# digits, and a German IBAN body whose "DE" stands elsewhere in the layout.
+_MASKED_IBAN_SHAPE_RE = re.compile(r"^[A-Za-z]{2}[0-9*•]{2}[A-Za-z0-9 *•]{6,}$")
+_IBAN_BODY_SHAPE_RE = re.compile(r"^\d{2}(?: ?\d){18}$")
+# The net's recogniser accepts a blank or a hyphen between the groups, so the
+# shape has to accept what the net emits.
+_IBAN_SEPARATOR_RE = re.compile(r"[\s\-]")
+
+
+def _iban_shaped(value: str) -> bool:
+    v = _IBAN_SEPARATOR_RE.sub(" ", value.strip())
+    if _IBAN_SHAPE_RE.match(v) or _IBAN_BODY_SHAPE_RE.match(v):
+        return True
+    return ("*" in v or "•" in v) and _has_digits(v, 4) and bool(_MASKED_IBAN_SHAPE_RE.match(v))
 
 
 def _has_digits(value: str, n: int = 1) -> bool:
@@ -475,7 +670,7 @@ def _date_shaped(value: str) -> bool:
 # which are grammatical rather than structural).
 _TYPE_PRECONDITION = {
     "EMAIL": _email_shaped,
-    "IBAN": lambda v: bool(_IBAN_SHAPE_RE.match(v.strip())),
+    "IBAN": _iban_shaped,
     "PHONE": lambda v: _has_digits(v, 3),
     "DATE": _date_shaped,
     "PIN": lambda v: not _is_concept_label(v),
@@ -645,11 +840,29 @@ def _apply_never_redact(detected: list[dict], terms: list[str]) -> list[dict]:
     allow = {t.strip().lower() for t in terms if t.strip()}
     if not allow:
         return detected
+    allowed_ibans = {_dedup_key("IBAN", t) for t in allow}
     return [
         d
         for d in detected
-        if d.get("type") == "CUSTOM" or d.get("value", "").strip().lower() not in allow
+        if d.get("type") == "CUSTOM"
+        or not (
+            d.get("value", "").strip().lower() in allow
+            or _completes_an_allowed_iban(d, allowed_ibans)
+        )
     ]
+
+
+def _completes_an_allowed_iban(d: dict, allowed_ibans: set[str]) -> bool:
+    """Whether ``d`` is the twenty digits of a German IBAN on the allow-list.
+
+    The net reports the digits alone where "DE" stands apart from them ("DE 89
+    3704 ...", or in another column). No entry on the list can name that
+    value: the user enters the IBAN, so the digits follow its entry.
+    """
+    if d.get("type") != "IBAN":
+        return False
+    digits = _dedup_key("IBAN", d.get("value", ""))
+    return len(digits) == 20 and digits.isdigit() and "de" + digits in allowed_ibans
 
 
 # A value can appear many times; 32 is far past the point where more occurrences
@@ -659,14 +872,21 @@ _MAX_OCCURRENCES = 32
 
 
 def _occurrences(text: str, value: str, limit: int = _MAX_OCCURRENCES) -> list[int]:
-    """Start offsets of ``value`` in ``text``, capped at ``limit``."""
+    """Start offsets of ``value`` in ``text`` as written, capped at ``limit``.
+
+    Whole words, like find_spans: a guard that judges "he" at every "the" and
+    "when" is judging other words.
+    """
     if not value:
         return []
     out: list[int] = []
-    at = text.find(value)
-    while at >= 0 and len(out) < limit:
-        out.append(at)
-        at = text.find(value, at + 1)
+    try:
+        for m in re.finditer(_whole_word_pattern(value), text):
+            out.append(m.start())
+            if len(out) >= limit:
+                break
+    except re.error:
+        return []
     return out
 
 
@@ -694,6 +914,106 @@ def _bare_streets_of_addresses(text: str, dets: list[dict]) -> list[dict]:
             have.add(street.lower())
             out.append({"type": "ADDRESS", "value": street, "score": 1.0})
     return out
+
+
+# Spellings of one number, per type: the characters _dedup_key ignores, the
+# gaps a spelling may have between two characters (a subset of those, so a
+# spelling found shares the key and the placeholder of the number it was found
+# from), and the keys worth a search. Only an IBAN is read across a line break:
+# a phone or an insurance number there is more often two table cells.
+_SPELLING_IGNORED = {
+    "IBAN": re.compile(r"[\s\-]"),
+    "INSURANCE_ID": re.compile(r"\s"),
+    "PHONE": re.compile(r"[^\w+]|_"),
+}
+_SPELLING_GAP = {
+    "IBAN": re.compile(r"[\s\-]{1,3}"),
+    "INSURANCE_ID": re.compile(r"[^\S\n]{1,3}"),
+    "PHONE": re.compile(r"(?:[^\S\n]|[\-./()]){1,3}"),
+}
+_SPELLING_KEY = {
+    "IBAN": re.compile(r"[a-z]{2}\d{2}[a-z0-9]{11,30}"),
+    "INSURANCE_ID": re.compile(r"(?=[^\d]*\d)[a-z0-9\-]{8,}"),
+    # Letters in a phone claim are a label ("Tel."), not part of the number;
+    # nine digits keep a local number out of the digits of an amount.
+    "PHONE": re.compile(r"\+?\d{9,}"),
+}
+# Places one key is checked at, and numbers searched per type: one search
+# reads the whole text, so a text with many numbers must not search for all
+# of them. Past either limit a spelling is placed only as it was detected.
+_MAX_SPELLING_CHECKS = 256
+_MAX_SPELLING_KEYS = 64
+# The digits of a phone number can be read out of a date and a time beside it.
+_DOTTED_DATE_RE = re.compile(r"(?<!\d)\d{1,2}\.\d{1,2}\.\d{2,4}(?!\d)")
+
+
+def _without_ignored(text: str, ignored: re.Pattern) -> tuple[str, list[int]]:
+    """``text`` lowercased without the ignored characters, and where each kept one stood."""
+    where = [i for i, ch in enumerate(text) if not ignored.match(ch)]
+    # Per character: lowercasing a whole string can change its length ("İ").
+    flat = "".join(low if len(low := text[i].lower()) == 1 else text[i] for i in where)
+    return flat, where
+
+
+def _other_spellings_of_numbers(text: str, dets: list[dict]) -> list[dict]:
+    """Claims for the spellings of a detected number that no detector reported.
+
+    "13 020587 M 518" detected and "13020587M518" two lines below: the same
+    number, and placement searches by exact value, so the second stays
+    readable. A spelling is the same characters with other blanks or
+    separators between them, no more gaps than every other character, and
+    nothing that belongs to a word or a longer number on either side.
+    """
+    keys: dict[str, dict[str, dict]] = {}
+    have: set[tuple[str, str]] = set()
+    for d in dets:
+        etype = d.get("type")
+        if etype not in _SPELLING_KEY:
+            continue
+        value = d.get("value", "")
+        have.add((etype, value.strip().lower()))
+        key = _dedup_key(etype, value)
+        by_key = keys.setdefault(etype, {})
+        if len(by_key) < _MAX_SPELLING_KEYS and _SPELLING_KEY[etype].fullmatch(key):
+            by_key.setdefault(key, d)
+    out: list[dict] = []
+    for etype, by_key in keys.items():
+        if not by_key:
+            continue
+        flat, where = _without_ignored(text, _SPELLING_IGNORED[etype])
+        gap = _SPELLING_GAP[etype]
+        for key, source in by_key.items():
+            at = flat.find(key)
+            checks = 0
+            while at >= 0 and checks < _MAX_SPELLING_CHECKS:
+                checks += 1
+                last = at + len(key) - 1
+                start, end = where[at], where[last] + 1
+                gaps = [k for k in range(at, last) if where[k + 1] != where[k] + 1]
+                value = text[start:end]
+                if (
+                    2 * len(gaps) <= len(key)
+                    and not _part_of_a_longer_token(text, start, end)
+                    and all(gap.fullmatch(text, where[k] + 1, where[k + 1]) for k in gaps)
+                    and not (etype == "PHONE" and _DOTTED_DATE_RE.search(value))
+                    and (etype, value.lower()) not in have
+                ):
+                    have.add((etype, value.lower()))
+                    out.append({"type": etype, "value": value, "score": source.get("score", 0.8)})
+                at = flat.find(key, at + 1)
+    return out
+
+
+def _part_of_a_longer_token(text: str, start: int, end: int) -> bool:
+    """A letter, digit, "_" or "+" at either end, or a separator and a digit
+    ("030-1234567-00", "1.234.567,00"): the match is the middle of something."""
+    before = text[start - 1] if start else ""
+    after = text[end] if end < len(text) else ""
+    if any(ch.isalnum() or ch in "_+" for ch in (before, after) if ch):
+        return True
+    if start >= 2 and before in "-./," and text[start - 2].isdigit():
+        return True
+    return end + 1 < len(text) and after in "-./," and text[end + 1].isdigit()
 
 
 async def _street_names_among_places(
@@ -744,6 +1064,175 @@ async def _street_names_among_places(
     return out
 
 
+#: A postcode and its town, nothing else: "50667 köln", "60313 Frankfurt am
+#: Main", "83022 St. Johann". Five digits cover the German, French, Italian,
+#: Spanish and US formats.
+_POSTCODE_TOWN_RE = re.compile(r"\d{5}(?:[^\S\n]+[^\W\d_](?:[^\W\d_]|[.\-'’])*){1,3}")
+
+
+def _postcode_towns_among_places(dets: list[dict], spans: list[dict]) -> list[dict]:
+    """ADDRESS claims for the "place" spans that are a postcode and its town.
+
+    The net finds "50667 Köln" by the town's capital letter. A message typed in
+    lowercase has none, and the rule cannot simply drop the requirement:
+    "10000 schritte" has the same shape. GLiNER reads "50667 köln" as a
+    "place" - a contrast label, never emitted - so the postcode stayed readable.
+    A place that starts with a postcode is an address by the net's own
+    definition; the model says it is a place, the digits say which kind.
+    """
+    have = {d.get("value", "").lower() for d in dets if d.get("type") == "ADDRESS"}
+    out: list[dict] = []
+    for sp in spans:
+        if sp.get("label") != "place":
+            continue
+        value = sp.get("text", "").strip()
+        if value.lower() in have or not _POSTCODE_TOWN_RE.fullmatch(value):
+            continue
+        have.add(value.lower())
+        out.append({"type": "ADDRESS", "value": value, "score": float(sp.get("score", 0.0))})
+    return out
+
+
+# What may stand between a name and the entity beside it. No hyphen: a cut
+# behind "Yıldırım-" runs through a double name, and that claim is left alone.
+_NAME_EDGE_CHARS = " \t.,;:!?()[]{}\"'„“”‚‘’«»"
+
+
+def _names_beside(
+    text: str, start: int, end: int, others: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Where the name stands in a PERSON span, for each entity the span cuts through.
+
+    The entity has to reach past the claim: "Elif Yıldırım von der | Brenner"
+    holds the first word of "Brenner Fördertechnik GmbH". An entity that lies
+    inside the claim may be part of the name - "Tim von Essen", with the town
+    scored as a place - and cutting there would leave the surname readable.
+
+    And only a span of the shape name - lowercase words - entity yields one.
+    Without the words in between, the cut would fall inside what may be one
+    name ("Jack | London Verlag"), so that span yields nothing.
+    """
+    names: list[tuple[int, int]] = []
+    for o_start, o_end in others:
+        if o_end <= start or o_start >= end:
+            continue
+        if o_start > start and o_end > end:  # starts in the claim, ends behind it
+            lo, hi, joint = start, o_start, -1
+        elif o_start < start and o_end < end:  # starts in front of it, ends inside
+            lo, hi, joint = o_end, end, 0
+        else:
+            # Inside the claim, or over all of it: the claim does not cut
+            # through this entity. The second is the veto's question.
+            continue
+        toks = [(lo + m.start(), lo + m.end()) for m in re.finditer(r"\S+", text[lo:hi])]
+        if not toks or not ner.is_edge_junk(text[slice(*toks[joint])]):
+            continue
+        while toks and ner.is_edge_junk(text[slice(*toks[0])]):
+            toks.pop(0)
+        while toks and ner.is_edge_junk(text[slice(*toks[-1])]):
+            toks.pop()
+        if not toks:
+            continue
+        n_start, n_end = toks[0][0], toks[-1][1]
+        while n_start < n_end and text[n_start] in _NAME_EDGE_CHARS:
+            n_start += 1
+        while n_end > n_start and text[n_end - 1] in _NAME_EDGE_CHARS:
+            n_end -= 1
+        if n_start < n_end:
+            names.append((n_start, n_end))
+    return names
+
+
+def _drop_persons_running_into_an_entity(
+    text: str, dets: list[dict], spans: list[dict]
+) -> list[dict]:
+    """Drop a PERSON claim that covers half of the entity beside it.
+
+    "für Elif Yıldırım von der Brenner Fördertechnik GmbH": spaCy claims "Elif
+    Yıldırım von der Brenner" as a person, GLiNER reads a person and a company.
+    Each claim contains a name, so both pass every guard, and the replacement
+    step paints the longer one. The result was "[PERSON] Fördertechnik GmbH" -
+    half a company name inside the person, the other half readable.
+
+    The claim goes only if, at every place it would be painted, a span GLiNER
+    scored as something other than a person starts inside it and reaches past
+    it, and the name at the other end lies inside a place where a PERSON claim
+    that stays is painted. Positions, not values: the same name written with
+    two spaces is not found by the shorter claim, and would be left readable.
+    Everything short of that keeps the long claim: on lowercase text, on a
+    span without positions, on a name nobody else detected, and on a claim
+    that holds the whole neighbour - one placeholder then covers both.
+    """
+    others = [
+        (sp["start"], sp["end"])
+        for sp in spans
+        if sp.get("label") != "person"
+        and isinstance(sp.get("start"), int)
+        and isinstance(sp.get("end"), int)
+        and float(sp.get("score", 0.0)) >= settings.gliner_veto_min_score
+    ]
+    if not others:
+        return dets
+    # Shortest first: the name a long claim falls back on is a shorter claim,
+    # and it has to be one that stays.
+    persons = sorted(
+        (d for d in dets if d.get("type") == "PERSON"), key=lambda d: len(d.get("value", ""))
+    )
+    redacted: list[tuple[int, int]] = []  # where a staying PERSON claim is painted
+    dropped: set[int] = set()
+    for d in persons:
+        painted = find_spans(text, d.get("value", ""))
+        if painted and all(
+            any(
+                any(r_start <= n_start and n_end <= r_end for r_start, r_end in redacted)
+                for n_start, n_end in _names_beside(text, s, e, others)
+            )
+            for s, e in painted
+        ):
+            logger.debug(
+                "person boundary drop: a %d-char claim ran into another entity",
+                len(d.get("value", "")),
+            )
+            dropped.add(id(d))
+            continue
+        redacted.extend(painted)
+    return [d for d in dets if id(d) not in dropped]
+
+
+def _drop_noun_phrase_persons(text: str, dets: list[dict], doc) -> list[dict]:
+    """Drop PERSON claims that are a pronoun or a noun phrase behind its article.
+
+    The verdict is ner.noun_phrase_reason's. Longest claim first: a longer
+    claim that stays vouches for the name inside it ("Thomas Fischer" for "der
+    Fischer"), one that goes does not ("Acting President" for "President").
+    """
+    persons = sorted(
+        (d for d in dets if d.get("type") == "PERSON"),
+        key=lambda d: len(d.get("value", "")),
+        reverse=True,
+    )
+    if not persons:
+        return dets
+    mixed_case = ner.document_is_mixed_case(text)
+    named = bytearray(len(text))  # where a staying PERSON claim is painted
+    dropped: set[int] = set()
+    for d in persons:
+        value = d.get("value", "")
+        spans = find_spans(text, value)
+        in_longer_name = any(
+            all(named[s:e]) and ((s > 0 and named[s - 1]) or (e < len(text) and named[e]))
+            for s, e in spans
+        )
+        reason = ner.noun_phrase_reason(value, spans, text, doc, mixed_case, in_longer_name)
+        if reason:
+            logger.debug("noun-phrase drop (%s): a %d-char PERSON claim", reason, len(value))
+            dropped.add(id(d))
+            continue
+        for s, e in spans:
+            named[s:e] = b"\x01" * (e - s)
+    return [d for d in dets if id(d) not in dropped]
+
+
 async def scrub(
     text: str, options: ScrubOptions, api_key: str | None = None
 ) -> ScrubResponse:
@@ -774,6 +1263,15 @@ async def scrub(
     else:
         language = detect_language(text, hint=options.language_hint)
 
+    # One parse per request for the PERSON gates, made when the first of them
+    # needs it.
+    parsed: list = []
+
+    def pos_of_text():
+        if not parsed:
+            parsed.append(ner.pos_doc(text, language))
+        return parsed[0]
+
     # --- PRIMARY: NER (names + patterns) + deterministic safety-net ----------
     # NER is CPU-bound (spaCy/Presidio); run it off the event loop so concurrent
     # /scrub requests (and /health, /auth) aren't blocked on a single worker.
@@ -789,15 +1287,21 @@ async def scrub(
     # without it behaves exactly as before.
     # Street-name answers of this request, shared by the two places that ask.
     street_verdicts: dict[str, bool | None] = {}
+    # False unless the name model scored this whole text: off, not loaded and
+    # failed all look like "found nothing" in its output.
+    gliner_complete = False
     if settings.gliner_enabled:
         import gliner_detect
 
         # One forward pass, reused for both detection and the veto below.
         # Re-running the model per PERSON candidate costs 4.4x at 1000 chars and
         # 2.8x at 4000 on the production box, for identical output.
-        gliner_dets, gliner_spans = await asyncio.to_thread(
-            gliner_detect.detect_gliner_with_spans, text
-        )
+        def _gliner_pass(t: str) -> tuple[list[dict], list[dict], bool]:
+            gliner_detect.start_pass()
+            dets, spans = gliner_detect.detect_gliner_with_spans(t)
+            return dets, spans, gliner_detect.pass_complete()
+
+        gliner_dets, gliner_spans, gliner_complete = await asyncio.to_thread(_gliner_pass, text)
         gliner_dets = _drop_concept_only_secrets(gliner_dets)
         # A PERSON claim from GLiNER goes through the same guards NER's own
         # PERSON claims do - the full _keep_person, not just the denylist.
@@ -835,7 +1339,7 @@ async def scrub(
             # silently did nothing on English input - which is exactly the
             # configuration the reported document arrived in. `language` is the
             # resolved one, decided 60 lines up for precisely this reason.
-            pos = ner.pos_doc(text, language)
+            pos = pos_of_text()
             # Computed once per scrub, not per candidate: it is a property of
             # the document, and the guard is called for every occurrence of
             # every PERSON claim.
@@ -916,8 +1420,15 @@ async def scrub(
             gliner_dets = gliner_dets + await _street_names_among_places(
                 text, gliner_dets, gliner_spans, street_verdicts
             )
+        if settings.gliner_postcode_promotion:
+            gliner_dets = gliner_dets + _postcode_towns_among_places(gliner_dets, gliner_spans)
         ner_detected = ner_detected + gliner_dets
-    deterministic = fallback.detect_safety_net(text) if settings.safety_net else []
+    # In a worker thread like the two detectors above. On a digit-dense text of
+    # the maximum length the phone recogniser runs for seconds; it is Python
+    # code, so the interpreter gives the loop its turn in between. One regex
+    # search does not: it holds the interpreter until it returns, which is
+    # why the patterns of the net have to stay linear themselves.
+    deterministic = await asyncio.to_thread(fallback.detect_safety_net, text) if settings.safety_net else []
     # User's "always redact on device" terms - deterministic, top priority.
     custom = _detect_always_redact(text, options.always_redact)
     base = _merge(_merge(ner_detected, deterministic), custom)
@@ -975,6 +1486,11 @@ async def scrub(
     detected = _drop_label_only_identifiers(detected)
     detected = _drop_structurally_impossible(detected)
 
+    # Pronouns and noun phrases among the PERSON claims, before the cross-check:
+    # this gate asks no model, and what it drops the cross-check need not score.
+    if settings.person_noun_phrase_guard and any(d.get("type") == "PERSON" for d in detected):
+        detected = _drop_noun_phrase_persons(text, detected, pos_of_text())
+
     # V1 cross-check, the last of the PERSON gates. It runs after every detector
     # and veto, so it judges exactly what would otherwise ship. One GLiNER query
     # per surviving PERSON claim,
@@ -989,7 +1505,7 @@ async def scrub(
         # term sheet's "Beispiel-Meilensteine Jonas" came from both detectors,
         # and fixing only one path left the other's copy painting the prefix.
         pos_cc = (
-            ner.pos_doc(text, language)
+            pos_of_text()
             if any(d.get("type") == "PERSON" for d in detected)
             else None
         )
@@ -1047,11 +1563,16 @@ async def scrub(
                             {"type": "ADDRESS", "value": value, "score": d.get("score", 0.0)}
                         )
                     continue
-                logger.debug("crosscheck drop: %r", value)
+                # Type and length only: the value may be personal data after all.
+                logger.debug("crosscheck drop: %s, %d chars", d.get("type"), len(value))
                 continue
             kept_cc.append(d)
         detected = kept_cc
 
+    # After the cross-check, so the name a long claim falls back on is one that
+    # has passed every gate.
+    if settings.gliner_enabled and settings.gliner_person_boundary:
+        detected = _drop_persons_running_into_an_entity(text, detected, gliner_spans)
 
     # Drop DATE entities that are relative durations ("3 Wochen") - not PII.
     if settings.drop_relative_durations:
@@ -1073,6 +1594,12 @@ async def scrub(
         off = set(options.disabled_types) - {"CUSTOM"}
         detected = [d for d in detected if d.get("type") not in off]
 
+    # After every gate, the allow-list and the type policy, so only numbers
+    # that are redacted are searched for; a spelling on the allow-list stays.
+    if settings.number_spelling_propagation:
+        found = _other_spellings_of_numbers(text, detected)
+        detected = detected + _apply_never_redact(found, options.never_redact)
+
     model_used = "presidio-ner" if ner_used else "presidio-fallback"
 
     scrubbed, entities = pseudonymize(text, detected, options)
@@ -1085,6 +1612,7 @@ async def scrub(
         fallback_mode=not ner_used,
         language_detected=language,
         ner_used=ner_used,
+        gliner_used=gliner_complete,
         skip_reason=None if ner_used else "ner_unavailable",
         low_case_signal=not any(c.isupper() for c in text),
     )

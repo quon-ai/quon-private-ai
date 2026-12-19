@@ -10,14 +10,51 @@ since 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- The model can create PDFs. When it gives the `save_document` tool a filename ending in `.pdf`, the app lays the Markdown out as an A4 PDF in the browser (headings, lists, tables, quotes, links, page numbers) and stores it end-to-end encrypted in Documents, where it opens in the PDF viewer and downloads as a PDF. The text is real text, so the document is searchable. Layout uses pdfmake with its bundled Roboto font; symbols the font lacks are substituted (arrows, check marks) or dropped (emoji).
+
+- A browser extension for claude.ai and chatgpt.com (`extension/`, Chromium browsers). It puts a QUON box over the site's message box: what you type, paste or attach goes to your own QUON server first, the site receives the redacted text, and the answer is shown with the original values on your screen only. A document is attached only when name detection ran on all of it. Build it and load it unpacked; `extension/README.md` says what it covers and what it does not.
+
+- Connect keys for the extension, created under Settings -> Detection -> Browser extension. A key can call `POST /scrub` and nothing else. They are off by default; `API_TOKENS_ENABLED=true` switches them on, see `docs/self-hosting.md`.
+
+- `POST /scrub` reports in its metadata whether the name model scored the whole text (`gliner_used`). A client can tell a text without names from one the model never read.
+
 ### Changed
 
 - The contributor guides describe this edition: detection is its extension point, and the features of the hosted product are no longer presented as part of this repository.
 - Dependency refresh across frontend and backend: every minor and patch update within the declared ranges, trafilatura 2.3.1 for URL extraction, and the GitHub Actions cache and OSV scanner on their current majors. The backend requirement floors now name the versions the test suite runs against.
+- Development and CI need Node 22.13 or later, the version pdf.js declares. The Docker image was on Node 22 already.
+
+- The same IBAN, insurance number or phone number written twice with different spacing is redacted in both places. "0171 2468013" and "01712468013" in one message used to leave the second spelling readable; both now share one placeholder.
+
+- An IBAN written with hyphens between its groups ("DE89-3704-0044-0532-0130-00") is redacted. It was detected and then discarded as impossible, so it went out in full.
+
+- A second spelling of a detected IBAN, insurance number or phone number is redacted even when no detector reports it, such as "T 803541721" beside "T803541721" or "DE 89 3704 ..." beside the same IBAN. An IBAN with no-break spaces or tabs between its groups is now detected at all. `NUMBER_SPELLING_PROPAGATION=false` switches the search off.
+
+- The app marks every spelling it redacted. In a sent message's original view and in a document's detection preview, the second spelling of a number is marked like the first, and a sent message marks a name in any case but no longer inside a longer word ("Anna" does not mark "Annabelle"). Dismissing a mark in the detection preview, or releasing a value in a message's list of redactions, releases every spelling of it. Sending a number real from Review sends it as written at each place; it used to repeat one spelling everywhere. The scrub response lists the other spellings of each entity in `spellings`.
+
+- A German pension insurance number is redacted without its label, written compact or in groups ("65170839J003", "65 170839 J 00 3"). It was found only behind its label, so the row of a payslip kept it readable. The rule takes a number only when its check digit is right.
+
+- An e-mail address with the next field glued to it is redacted, and so is the field. Text extraction can drop the blank between two form fields: "max.muster@example.org01701234567" kept both the address and the phone number readable, and "info@talbach.deTelefon" kept the address.
+
+- More identifiers are redacted by their label or their shape: a VAT ID behind its label ("USt-IdNr. DE 123456789"), an IBAN with masked digits ("DE89 **** **** **** **30 00"), the twenty digits of a German IBAN whose "DE" stands elsewhere in the layout, an area code in parentheses set against the number ("( 711 )4567890"), and an IPv4 address in a URL, with a port or on a line that names it ("Die IP lautet 203.0.113.7").
+
+- A role, a pronoun or a placeholder is no longer redacted as a name. "the applicant", "der AT-Mitarbeiter" and "You" could become [PERSON]; a name claim that is a subject pronoun, or a noun behind its own article, is now dropped unless a title, a name label, a longer name around it or the tagger says it is a name. A placeholder already in the text ("[PERSON_1]" in a text that went through QUON once) is not replaced again. `PERSON_NOUN_PHRASE_GUARD=false` switches the check off.
 
 - A street name without a house number is redacted when GLiNER is on. "Herr Sandberg wohnt am Rehbergplatz." used to keep the street: the model labels such names as a place, not an address. A place with a street ending now gets a second, narrower query and becomes an address if it confirms; everyday nouns such as "Parkplatz" stay readable. `GLINER_STREET_PROMOTION=false` switches it off.
 
 - The street of a detected address is redacted where it stands alone in the same text: with "Rehbergplatz 4" found, a bare "Rehbergplatz" no longer stays readable. This works without GLiNER. `ADDRESS_STREET_PROPAGATION=false` switches it off.
+
+- A street on the line above its postcode is redacted wherever it sits in the text. If the text opened with a labelled identifier (a customer or policy number in the first lines), a street further down whose name has no street ending ("Am Dünenwald 60") could stay readable while postcode and town were hidden.
+
+- A placeholder replaces the entity and nothing behind it. An e-mail address, a labelled identifier or an internal URL at the end of a sentence used to take the full stop along, and in a message typed without capitals the e-mail placeholder also took the first word of the next sentence: "goes to r.baker@fennimore.example. mark it paid" came back as "goes to [EMAIL] it paid". The sentence now stays intact. An address that a scanner split at the dot ("info@firma. de") is still matched whole.
+
+- A person named beside a company is one entity when GLiNER is on. "für Elif Yıldırım von der Brenner Fördertechnik GmbH" used to become "für [PERSON] Fördertechnik GmbH": the name and the first word of the company in one placeholder, the rest of the company readable. The name is now replaced on its own and the company name stays whole. `GLINER_PERSON_BOUNDARY=false` switches it off.
+
+- A name typed in lowercase behind an article is redacted when GLiNER is on: "mein vermieter, ein gewisser wolf sommer" used to keep the name readable. In text without capitals the grammar check cannot tell a name from a noun, so two or more lowercase words that the model is sure of are no longer dropped because an article stands in front. A role phrase such as "der neue chef" stays readable. `GLINER_LOWERCASE_NAMES=false` switches it off.
+
+- A postcode and its town typed in lowercase ("50667 köln") are redacted when GLiNER is on. The pattern rule recognises the pair by the town's capital letter; where there is none, the model reading the pair as a place now decides. `GLINER_POSTCODE_PROMOTION=false` switches it off.
 
 - The app describes redaction by what it does: personal data QUON detects is replaced before a message goes to the AI provider. The welcome message, the demo steps and a few hints no longer say this happens on your device; detection runs on the QUON server you use.
 
@@ -27,8 +64,10 @@ since 1.0.
 
 ### Security
 
+- The scrubber checks an e-mail address without a request to the internet. Presidio validates the domain against the public suffix list and, on an empty cache, downloaded that list from publicsuffix.org or GitHub with no timeout. Both recognisers now use the copy that ships with tldextract.
 - The app ships its typeface instead of loading it from Google Fonts. No page of the app makes a request to a font host any more, and the content security policy no longer allows one.
 - The scrub demo can no longer crowd out signed-in users. It runs one request at a time (`DEMO_SCRUB_MAX_CONCURRENT`, default 1) and refuses the rest immediately; the limits fit that single slot (5 a minute per IP, `DEMO_SCRUB_GLOBAL_PER_MINUTE` now defaults to 15); a request body over 64 KB is refused before it is parsed, in the backend and in the example Caddy configuration. If you set `DEMO_SCRUB_GLOBAL_PER_MINUTE` yourself, check that the value still suits your host.
+- One long request can no longer stall the scrubber. A text of the maximum length made of one repeated fragment ("a.a.a." or a long run of digits) kept the regex net busy for 30 seconds to over a minute, during which the server answered nobody, and Presidio's own timeout dropped its e-mail pattern for that text, so an address further down could go undetected. The net now needs time in proportion to the text and runs in a worker thread: the same texts take under a tenth of a second. What remains is Presidio's phone recogniser, which is linear but slow on text dense with digits (up to about 5 seconds for 50,000 characters); in the thread it leaves the server free to answer other requests. No pattern finds anything it did not find before.
 - The lockfile no longer resolves the glob and minimatch versions covered by GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249. Both sat on development-only paths (the linter and the Capacitor CLI); the minimatch fix is a scoped override until typescript-eslint moves its own range.
 
 ## [1.0.0] - 2026-11-08

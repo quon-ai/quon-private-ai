@@ -78,6 +78,8 @@ services:
       DEMO_SCRUB_MAX_CONCURRENT: ${DEMO_SCRUB_MAX_CONCURRENT:-1}
       DEMO_CONTACT_URL: ${DEMO_CONTACT_URL:-}
       DEMO_CONTACT_EMAIL: ${DEMO_CONTACT_EMAIL:-}
+      # Connect tokens for the browser extension (POST /scrub only): off unless set.
+      API_TOKENS_ENABLED: ${API_TOKENS_ENABLED:-false}
       # --- SMTP (email verification). Empty SMTP_HOST -> links logged (dev). ---
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
