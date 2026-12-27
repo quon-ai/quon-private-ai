@@ -67,7 +67,9 @@ misses, a deterministic net for everything with a fixed shape (IBAN, phone,
 e-mail, IDs), and a guard chain that takes back what only looks like a name.
 Recall is measured on a synthetic corpus and false positives on real documents;
 [docs/detection-evaluation.md](./docs/detection-evaluation.md) has the numbers
-and the parts they cannot see.
+and the parts they cannot see. How QUON does next to Presidio and eight other
+detectors on three public test sets is in
+[docs/detector-comparison.md](./docs/detector-comparison.md).
 
 **Why not run a local model and skip all this?** You can; QUON drives Ollama,
 LM Studio and vLLM as well. Most people still want the large hosted models for
@@ -143,6 +145,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rest.
 - [docs/self-hosting.md](./docs/self-hosting.md): running your own instance, on a public domain or at home
 - [docs/extending.md](./docs/extending.md): contributing a detector, a recognizer or an entity type
 - [docs/detection-evaluation.md](./docs/detection-evaluation.md): how detection quality is measured, and what the numbers cannot see
+- [docs/detector-comparison.md](./docs/detector-comparison.md): QUON and nine other PII detectors on three public test sets
 - [SECURITY.md](./SECURITY.md): reporting a vulnerability
 
 ## License
